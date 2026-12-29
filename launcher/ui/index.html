@@ -823,6 +823,12 @@
           <label class="switch" style="margin-top:12px"><input type="checkbox" id="s-mnk_invert_y">
             Invert mouse look up / down</label>
         </div>
+        <div class="field">
+          <label class="switch"><input type="checkbox" id="s-mnk_camera_autofollow">
+            Camera auto-follow</label>
+          <div class="hint">Automatically centers the camera while moving, just like on controller.
+            Turn off to keep full manual mouse camera control.</div>
+        </div>
       </div>
       <table class="ctrltable" id="ctrltable"></table>
       <div style="margin-top:14px; display:flex; align-items:center; gap:12px">
@@ -2250,6 +2256,7 @@ async function loadSettings(){
     deadzone.add(new Option(percent + "%", String(percent), false, true));
   if (deadzone.selectedIndex < 0) deadzone.value = "-1";
   $("#s-mnk_invert_y").checked = !!v.mnk_invert_y;
+  $("#s-mnk_camera_autofollow").checked = !!v.mnk_camera_autofollow;
   for (const [key] of CONTROLS.concat(OVERLAY_KEYS)) { binds[key] = v[key] ?? ""; bindDefaults[key] = (s.defaults || {})[key] ?? ""; }
   renderControls();
   $("#s-user_language").value = String(v.user_language);
@@ -2315,6 +2322,7 @@ function settingsValues(){
     mnk_sensitivity: Number($("#s-mnk_sensitivity").value),
     camera_deadzone: Number($("#s-camera_deadzone").value),
     mnk_invert_y: $("#s-mnk_invert_y").checked,
+    mnk_camera_autofollow: $("#s-mnk_camera_autofollow").checked,
     ...binds,
     user_language: Number($("#s-user_language").value),
     mods_language: $("#s-mods_language").value.trim(),

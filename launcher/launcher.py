@@ -415,6 +415,7 @@ SETTINGS_SCHEMA = {
     "mnk_mode": ("bool", False, True),
     "mnk_sensitivity": ("float", 1.0, False),
     "mnk_invert_y": ("bool", False, False),
+    "mnk_camera_autofollow": ("bool", True, False),
     # Keyboard / mouse bindings: key names separated by commas (the runtime's
     # names - see KEYBIND_DEFAULTS). Written only when changed, so new defaults
     # still reach everyone else.

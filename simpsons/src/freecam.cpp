@@ -35,6 +35,8 @@
 // out/in, 2 resets the zoom, Shift faster, Ctrl slower.
 
 #include "freecam.h"
+#include "camera_input.h"
+#include "cutscene_skip.h"
 #include "guest_memory.h"
 #include "debug_menu.h"
 #include "game_ui.h"
@@ -54,9 +56,11 @@
 #include <cstring>
 
 #include <rex/cvar.h>
+#include <rex/input/input_system.h>
 #include <rex/logging.h>
 #include <rex/platform.h>
 #include <rex/ppc.h>
+#include <rex/runtime.h>
 #include <rex/ui/keybinds.h>
 #include <rex/ui/overlay_input.h>
 #include <rex/ui/window.h>
@@ -167,6 +171,21 @@ std::atomic<bool> g_want_teleport{false};
 std::atomic<bool> g_applied{false};
 std::atomic<bool> g_frozen{false};
 std::atomic<int64_t> g_last_camera_tick_ns{0};
+
+rex::input::InputSystem* g_input = nullptr;
+bool g_raw_override = false;
+
+void UpdateRawLookOverride() {
+  // The free camera itself holds one overlay input reference to keep game
+  // input neutral; any additional holder is a UI overlay that needs the
+  // cursor, so stop capturing while it is open.
+  const bool foreign_overlay = rex::ui::OverlayInputCount() > 1;
+  const bool want = g_input && g_applied.load() && !game_ui::IsOpen() && !foreign_overlay;
+  if (want == g_raw_override)
+    return;
+  g_raw_override = want;
+  g_input->SetRawMouseLookOverride(want);
+}
 
 // Keyboard (UI thread -> game thread).
 std::array<std::atomic<bool>, 256> g_keys{};
@@ -323,6 +342,7 @@ void Disable(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   if (spawner::SpoonerEnabled())
     spawner::SetSpoonerEnabled(false);
   g_applied = false;
+  UpdateRawLookOverride();
   g_hold_until_neutral = true;
   REXLOG_INFO("[freecam] off");
 }
@@ -353,17 +373,41 @@ bool Enable(const uint8_t* base, uint8_t* mutable_base, uint32_t manager) {
     StoreGuestU32(mutable_base, manager + kMgrFlyEnable, 1);
   }
   g_applied = true;
+  UpdateRawLookOverride();
   REXLOG_INFO("[freecam] on at ({:.2f}, {:.2f}, {:.2f}), pitch {:.3f}, yaw {:.3f}, fov {:.1f} deg",
               g_cam.position[0], g_cam.position[1], g_cam.position[2], g_cam.pitch, g_cam.yaw,
               g_cam.fov * 180.0f / kPi);
   return true;
 }
 
+bool ApplyRawMouseLook() {
+  if (!g_input)
+    return false;
+  if (!g_raw_override || g_input->IsMenuPointerActive() || CutscenePlaying()) {
+    g_input->TakeRawMouseDelta(nullptr, nullptr);
+    return false;
+  }
+  int64_t dx = 0, dy = 0;
+  if (!g_input->TakeRawMouseDelta(&dx, &dy))
+    return false;
+  const RawMouseLookDelta look = RawMouseLookAngles(dx, dy);
+  if (look.pitch == 0.0f && look.yaw == 0.0f)
+    return false;
+  // D3DX yaw is positive to the left and pitch positive downward.
+  g_cam.yaw -= look.yaw;
+  g_cam.pitch = std::clamp(g_cam.pitch - look.pitch, -kMaxPitch, kMaxPitch);
+  return true;
+}
+
 void Fly(float dt) {
+  UpdateRawLookOverride();
   if (game_ui::Current() == game_ui::Screen::kAchievements) {
     // The achievements have the controller.
+    if (g_input)
+      g_input->TakeRawMouseDelta(nullptr, nullptr);
     return;
   }
+  const bool raw_rotated = ApplyRawMouseLook();
   const Pad pad = g_pad;
   float move_x = Axis(pad.lx, 7849), move_z = Axis(pad.ly, 7849);
   float look_x = Axis(pad.rx, 8689), look_y = Axis(pad.ry, 8689);
@@ -415,7 +459,7 @@ void Fly(float dt) {
   rise = std::clamp(rise, -1.0f, 1.0f);
   zoom = std::clamp(zoom, -1.0f, 1.0f);
   const bool reset_fov = g_reset_fov.exchange(false);
-  if (move_x || move_z || look_x || look_y || rise || zoom || reset_fov) {
+  if (move_x || move_z || look_x || look_y || rise || zoom || reset_fov || raw_rotated) {
     g_requests.ManualMotion();
   }
 
@@ -520,7 +564,8 @@ std::optional<simpsons::modkit::CameraPose> ReadCameraPose() {
   return g_requests.View();
 }
 
-void InitFreecam(rex::ui::Window* window) {
+void InitFreecam(rex::Runtime* runtime, rex::ui::Window* window) {
+  g_input = runtime ? dynamic_cast<rex::input::InputSystem*>(runtime->input_system()) : nullptr;
   if (window) {
     window->AddInputListener(&g_key_listener, 32);
     window->AddListener(&g_key_listener);
@@ -573,6 +618,8 @@ void ShutdownFreecam(rex::ui::Window* window) {
   if (g_applied.exchange(false)) {
     rex::ui::ReleaseOverlayInput();
   }
+  UpdateRawLookOverride();
+  g_input = nullptr;
 }
 
 REX_FUNC(sub_8269D8F8) {
@@ -862,6 +909,7 @@ REX_FUNC(sub_82691530) {
       g_hold_until_neutral = true;
       REXLOG_INFO("[freecam] off: level unloading");
     }
+    UpdateRawLookOverride();
     if (g_frozen.load()) {
       const uint64_t r3 = ctx.r3.u64;
       ctx.r3.u64 = kPhotoPauseBit;
