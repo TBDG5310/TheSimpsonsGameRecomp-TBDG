@@ -92,6 +92,18 @@ HMONITOR GetMonitorByIndex(int32_t index) {
   return nullptr;
 }
 
+// Reconcile the thread's ShowCursor display count rather than caching state
+// that can desync across non-client and focus transitions.
+void SetCursorDisplayShown(bool shown) {
+  if (shown) {
+    while (ShowCursor(TRUE) < 0) {
+    }
+  } else {
+    while (ShowCursor(FALSE) >= 0) {
+    }
+  }
+}
+
 }  // namespace
 
 namespace rex {
@@ -115,6 +127,8 @@ Win32Window::Win32Window(WindowedAppContext& app_context, const std::string_view
 
 Win32Window::~Win32Window() {
   EnterDestructor();
+  ClipCursor(nullptr);
+  SetCursorDisplayShown(true);
   if (cursor_auto_hide_timer_) {
     DeleteTimerQueueTimer(nullptr, cursor_auto_hide_timer_, nullptr);
     cursor_auto_hide_timer_ = nullptr;
@@ -274,6 +288,17 @@ bool Win32Window::OpenImpl() {
   // Enable file dragging from external sources
   DragAcceptFiles(hwnd_, true);
 
+  // Receive relative mouse motion for captured camera look. Legacy mouse
+  // messages stay enabled for the cursor and menus.
+  RAWINPUTDEVICE raw_mouse = {};
+  raw_mouse.usUsagePage = 0x01;
+  raw_mouse.usUsage = 0x02;
+  raw_mouse.dwFlags = 0;
+  raw_mouse.hwndTarget = hwnd_;
+  if (!RegisterRawInputDevices(&raw_mouse, 1, sizeof(raw_mouse))) {
+    REXLOG_WARN("RegisterRawInputDevices failed: {}", static_cast<uint32_t>(GetLastError()));
+  }
+
   // Apply the initial state from the Window that the window shouldn't be
   // visibly transitioned to.
 
@@ -367,12 +392,13 @@ bool Win32Window::OpenImpl() {
   // Apply the initial state from the Window that involves interaction with the
   // user.
 
-  if (IsMouseCaptureRequested()) {
+  if (IsMouseCaptureRequested() && IsMouseCaptureAllowed()) {
     SetCapture(hwnd_);
   }
 
   cursor_currently_auto_hidden_ = false;
   CursorVisibility cursor_visibility = GetCursorVisibility();
+  SetCursorDisplayShown(cursor_visibility == CursorVisibility::kVisible);
   if (cursor_visibility != CursorVisibility::kVisible) {
     if (cursor_visibility == CursorVisibility::kAutoHidden) {
       if (!GetCursorPos(&cursor_auto_hide_last_screen_pos_)) {
@@ -385,6 +411,7 @@ bool Win32Window::OpenImpl() {
     SetCursorIfFocusedOnClientArea(nullptr);
   }
 
+  UpdateCursorClip();
   return true;
 }
 
@@ -569,14 +596,24 @@ void Win32Window::CompleteMainMenuItemsUpdateImpl() {
 }
 
 void Win32Window::ApplyNewMouseCapture() {
+  if (!IsMouseCaptureAllowed() || !HasFocus()) {
+    ClipCursor(nullptr);
+    return;
+  }
+  if (GetCursorVisibility() == CursorVisibility::kHidden) {
+    SetCursorDisplayShown(false);
+    SetCursor(nullptr);
+  }
   WindowDestructionReceiver destruction_receiver(this);
   SetCapture(hwnd_);
   if (destruction_receiver.IsWindowDestroyedOrClosed()) {
     return;
   }
+  UpdateCursorClip();
 }
 
 void Win32Window::ApplyNewMouseRelease() {
+  ClipCursor(nullptr);
   if (GetCapture() != hwnd_) {
     return;
   }
@@ -585,6 +622,58 @@ void Win32Window::ApplyNewMouseRelease() {
   if (destruction_receiver.IsWindowDestroyedOrClosed()) {
     return;
   }
+}
+
+void Win32Window::UpdateCursorClip() const {
+  if (!hwnd_ || !IsMouseCaptureRequested() || !HasFocus() || !IsMouseCaptureAllowed() ||
+      GetCursorVisibility() != CursorVisibility::kHidden) {
+    ClipCursor(nullptr);
+    return;
+  }
+  RECT client_rect;
+  if (!GetClientRect(hwnd_, &client_rect) || client_rect.right <= client_rect.left ||
+      client_rect.bottom <= client_rect.top) {
+    ClipCursor(nullptr);
+    return;
+  }
+  POINT top_left = {client_rect.left, client_rect.top};
+  POINT bottom_right = {client_rect.right, client_rect.bottom};
+  if (!ClientToScreen(hwnd_, &top_left) || !ClientToScreen(hwnd_, &bottom_right)) {
+    ClipCursor(nullptr);
+    return;
+  }
+  RECT clip_rect = {top_left.x, top_left.y, bottom_right.x, bottom_right.y};
+  ClipCursor(&clip_rect);
+}
+
+void Win32Window::RefreshMouseCaptureBlock() {
+  const bool blocked = in_move_size_loop_ || non_client_buttons_down_ != 0 ||
+                       capture_requires_client_click_;
+  if (blocked == mouse_capture_blocked_.load(std::memory_order_relaxed)) {
+    return;
+  }
+  mouse_capture_blocked_.store(blocked, std::memory_order_relaxed);
+  if (!hwnd_) {
+    return;
+  }
+  if (!blocked) {
+    // A short non-client interaction may have released the Win32 capture
+    // before the input driver polled the blocked state. Restore the requested
+    // capture as soon as the interaction is over.
+    if (IsMouseCaptureRequested() && IsMouseCaptureAllowed() && HasFocus() &&
+        GetCursorVisibility() == CursorVisibility::kHidden) {
+      ApplyNewMouseCapture();
+    }
+    return;
+  }
+  // Immediately release any active capture and confinement before the
+  // non-client interaction takes over the mouse, and make the cursor visible.
+  if (GetCapture() == hwnd_) {
+    ReleaseCapture();
+  }
+  ClipCursor(nullptr);
+  SetCursorDisplayShown(true);
+  SetCursor(arrow_cursor_);
 }
 
 void Win32Window::ApplyNewCursorVisibility(CursorVisibility old_cursor_visibility) {
@@ -602,8 +691,19 @@ void Win32Window::ApplyNewCursorVisibility(CursorVisibility old_cursor_visibilit
       cursor_auto_hide_timer_ = nullptr;
     }
   }
+  if (new_cursor_visibility == CursorVisibility::kHidden) {
+    SetCursorDisplayShown(false);
+    SetCursor(nullptr);
+  } else {
+    SetCursorDisplayShown(true);
+    ClipCursor(nullptr);
+    if (new_cursor_visibility == CursorVisibility::kVisible && HasFocus()) {
+      SetCursor(arrow_cursor_);
+    }
+  }
   SetCursorIfFocusedOnClientArea(new_cursor_visibility == CursorVisibility::kVisible ? arrow_cursor_
                                                                                      : nullptr);
+  UpdateCursorClip();
 }
 
 void Win32Window::FocusImpl() {
@@ -828,6 +928,7 @@ void Win32Window::HandleSizeUpdate(WindowDestructionReceiver& destruction_receiv
       return;
     }
   }
+  UpdateCursorClip();
 }
 
 void Win32Window::BeginBatchedSizeUpdate() {
@@ -987,7 +1088,7 @@ bool Win32Window::HandleKeyboard(UINT message, WPARAM wParam, LPARAM lParam,
 }
 
 void Win32Window::SetCursorIfFocusedOnClientArea(HCURSOR cursor) const {
-  if (!HasFocus()) {
+  if (!HasFocus() || !IsMouseCaptureAllowed()) {
     return;
   }
   POINT cursor_pos;
@@ -1029,6 +1130,18 @@ void Win32Window::AutoHideCursorTimerCallback(void* parameter, BOOLEAN timer_or_
 
 LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
   if (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) {
+    if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK ||
+        message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK ||
+        message == WM_MBUTTONDOWN || message == WM_MBUTTONDBLCLK ||
+        message == WM_XBUTTONDOWN || message == WM_XBUTTONDBLCLK) {
+      // Any client-area button press is the click needed to restore capture,
+      // even if a menu pointer or overlay is consuming the event.
+      const bool was_required = capture_requires_client_click_;
+      capture_requires_client_click_ = false;
+      if (was_required) {
+        RefreshMouseCaptureBlock();
+      }
+    }
     WindowDestructionReceiver destruction_receiver(this);
     // Returning immediately anyway - no need to check
     // destruction_receiver.IsWindowDestroyed() afterwards.
@@ -1045,11 +1158,36 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
                : DefWindowProcW(hWnd, message, wParam, lParam);
   }
 
+  bool clear_non_client_buttons_after_def = false;
+  bool clear_move_size_after_def = false;
   switch (message) {
+    case WM_INPUT: {
+      if (IsMouseCaptureRequested() && HasFocus() && IsMouseCaptureAllowed()) {
+        RAWINPUT input = {};
+        UINT size = sizeof(input);
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, &input, &size,
+                            sizeof(RAWINPUTHEADER)) != UINT(-1) &&
+            input.header.dwType == RIM_TYPEMOUSE) {
+          const RAWMOUSE& mouse = input.data.mouse;
+          if (!(mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+            const int32_t dx = static_cast<int32_t>(mouse.lLastX);
+            const int32_t dy = static_cast<int32_t>(mouse.lLastY);
+            if (dx || dy) {
+              WindowDestructionReceiver destruction_receiver(this);
+              MouseEvent e(this, MouseEvent::Button::kNone, dx, dy);
+              OnMouseRelativeMove(e, destruction_receiver);
+            }
+          }
+        }
+      }
+    } break;
+
     case WM_CLOSE:
     // In case the Windows window was somehow forcibly destroyed without
     // WM_CLOSE.
     case WM_DESTROY: {
+      ClipCursor(nullptr);
+      SetCursorDisplayShown(true);
       if (cursor_auto_hide_timer_) {
         DeleteTimerQueueTimer(nullptr, cursor_auto_hide_timer_, nullptr);
         cursor_auto_hide_timer_ = nullptr;
@@ -1102,6 +1240,7 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
     case WM_MOVE: {
       MonitorUpdateEvent e(this, false);
       OnMonitorUpdate(e);
+      UpdateCursorClip();
     } break;
 
     case WM_SIZE: {
@@ -1176,12 +1315,95 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
       }
     } break;
 
+    case WM_MOUSEACTIVATE: {
+      // Only activation by a non-client click requires another click inside
+      // the client area before capturing. Initial window creation and focus
+      // returns such as Alt-Tab do not send WM_MOUSEACTIVATE.
+      if (LOWORD(lParam) != HTCLIENT) {
+        capture_requires_client_click_ = true;
+        RefreshMouseCaptureBlock();
+      }
+    } break;
+
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+      non_client_buttons_down_ |= 1u;
+      RefreshMouseCaptureBlock();
+      clear_non_client_buttons_after_def = true;
+      break;
+
+    case WM_NCLBUTTONUP:
+      non_client_buttons_down_ &= ~1u;
+      RefreshMouseCaptureBlock();
+      break;
+
+    case WM_NCRBUTTONDOWN:
+    case WM_NCRBUTTONDBLCLK:
+      non_client_buttons_down_ |= 2u;
+      RefreshMouseCaptureBlock();
+      clear_non_client_buttons_after_def = true;
+      break;
+
+    case WM_NCRBUTTONUP:
+      non_client_buttons_down_ &= ~2u;
+      RefreshMouseCaptureBlock();
+      break;
+
+    case WM_NCMBUTTONDOWN:
+    case WM_NCMBUTTONDBLCLK:
+      non_client_buttons_down_ |= 4u;
+      RefreshMouseCaptureBlock();
+      clear_non_client_buttons_after_def = true;
+      break;
+
+    case WM_NCMBUTTONUP:
+      non_client_buttons_down_ &= ~4u;
+      RefreshMouseCaptureBlock();
+      break;
+
+    case WM_NCXBUTTONDOWN:
+    case WM_NCXBUTTONDBLCLK:
+      non_client_buttons_down_ |= 8u;
+      RefreshMouseCaptureBlock();
+      clear_non_client_buttons_after_def = true;
+      break;
+
+    case WM_NCXBUTTONUP:
+      non_client_buttons_down_ &= ~8u;
+      RefreshMouseCaptureBlock();
+      break;
+
+    case WM_ENTERSIZEMOVE:
+      in_move_size_loop_ = true;
+      RefreshMouseCaptureBlock();
+      break;
+
+    case WM_EXITSIZEMOVE:
+      in_move_size_loop_ = false;
+      non_client_buttons_down_ = 0;
+      RefreshMouseCaptureBlock();
+      break;
+
+    case WM_SYSCOMMAND: {
+      const UINT command = wParam & 0xFFF0;
+      if (command == SC_MOVE || command == SC_SIZE) {
+        in_move_size_loop_ = true;
+        clear_move_size_after_def = true;
+        RefreshMouseCaptureBlock();
+      }
+    } break;
+
     case WM_KILLFOCUS: {
+      ClipCursor(nullptr);
+      capture_requires_client_click_ = false;
       WindowDestructionReceiver destruction_receiver(this);
       OnFocusUpdate(false, destruction_receiver);
       if (destruction_receiver.IsWindowDestroyedOrClosed()) {
         break;
       }
+      RefreshMouseCaptureBlock();
+      SetCursorDisplayShown(true);
+      SetCursor(arrow_cursor_);
     } break;
 
     case WM_SETFOCUS: {
@@ -1190,10 +1412,13 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
       if (destruction_receiver.IsWindowDestroyedOrClosed()) {
         break;
       }
+      UpdateCursorClip();
     } break;
 
     case WM_SETCURSOR: {
-      if (reinterpret_cast<HWND>(wParam) == hwnd_ && HasFocus() && LOWORD(lParam) == HTCLIENT) {
+      const UINT hit_test = LOWORD(lParam);
+      if (reinterpret_cast<HWND>(wParam) == hwnd_ && HasFocus() && IsMouseCaptureAllowed() &&
+          hit_test == HTCLIENT) {
         switch (GetCursorVisibility()) {
           case CursorVisibility::kAutoHidden: {
             // Always revealing the cursor in case of events like clicking, but
@@ -1275,7 +1500,19 @@ LRESULT Win32Window::WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
   // have been closed or destroyed by a handler, making hwnd_ null even though
   // DefWindowProc still needs to be called to propagate the closing-related
   // messages needed by Windows, or inaccessible (due to use-after-free) at all.
-  return DefWindowProcW(hWnd, message, wParam, lParam);
+  const LRESULT result = DefWindowProcW(hWnd, message, wParam, lParam);
+  // DefWindowProc handles titlebar drags and system menus in a modal loop; the
+  // matching button-up or exit notification does not always reach WndProc.
+  // Clear our interaction latch once it returns so capture cannot stay blocked.
+  if (clear_non_client_buttons_after_def || clear_move_size_after_def) {
+    if (clear_non_client_buttons_after_def)
+      non_client_buttons_down_ = 0;
+    if (clear_move_size_after_def)
+      in_move_size_loop_ = false;
+    if (hwnd_ == hWnd)
+      RefreshMouseCaptureBlock();
+  }
+  return result;
 }
 
 LRESULT CALLBACK Win32Window::WndProcThunk(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {

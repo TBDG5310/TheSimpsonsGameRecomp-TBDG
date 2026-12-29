@@ -633,9 +633,56 @@ void InputSystem::SetMenuInputCapture(bool capture) {
 }
 
 void InputSystem::SetMenuPointerActive(bool active) {
+  menu_pointer_active_.store(active);
   for (const auto& driver : drivers_)
     if (auto* keyboard = dynamic_cast<mnk::MnkInputDriver*>(driver.get()))
       keyboard->SetMenuPointerActive(active);
+}
+
+bool InputSystem::IsMenuPointerActive() const {
+  return menu_pointer_active_.load();
+}
+
+bool InputSystem::TakeRawMouseDelta(int64_t* dx, int64_t* dy) {
+  int64_t total_x = 0, total_y = 0;
+  bool any = false;
+  for (const auto& driver : drivers_) {
+    if (auto* keyboard = dynamic_cast<mnk::MnkInputDriver*>(driver.get())) {
+      int64_t x = 0, y = 0;
+      if (keyboard->TakeRawMouseDelta(&x, &y)) {
+        any = true;
+        total_x += x;
+        total_y += y;
+      }
+    }
+  }
+  if (dx)
+    *dx = total_x;
+  if (dy)
+    *dy = total_y;
+  return any;
+}
+
+bool InputSystem::HasRawMouseDelta() {
+  for (const auto& driver : drivers_)
+    if (auto* keyboard = dynamic_cast<mnk::MnkInputDriver*>(driver.get()))
+      if (keyboard->HasRawMouseDelta())
+        return true;
+  return false;
+}
+
+bool InputSystem::CanRawLook() const {
+  for (const auto& driver : drivers_)
+    if (auto* keyboard = dynamic_cast<mnk::MnkInputDriver*>(driver.get()))
+      if (keyboard->CanRawLook())
+        return true;
+  return false;
+}
+
+void InputSystem::SetRawMouseLookOverride(bool active) {
+  for (const auto& driver : drivers_)
+    if (auto* keyboard = dynamic_cast<mnk::MnkInputDriver*>(driver.get()))
+      keyboard->SetRawMouseLookOverride(active);
 }
 
 X_RESULT InputSystem::GetCapabilities(uint32_t user_index, uint32_t flags,

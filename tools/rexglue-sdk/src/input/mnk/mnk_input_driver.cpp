@@ -34,10 +34,18 @@ REXCVAR_DEFINE_INT32(mnk_user_index, 0, "Input", "Controller slot (0-3) for MnK"
 REXCVAR_DEFINE_DOUBLE(mnk_sensitivity, 1.0, "Input", "Mouse sensitivity for right stick")
     .range(0.01, 10.0);
 REXCVAR_DEFINE_BOOL(mnk_invert_y, false, "Input", "Invert vertical mouse look");
+REXCVAR_DEFINE_BOOL(mnk_camera_autofollow, true, "Input",
+                    "Hold MnK camera manual look briefly after mouse movement, then let the "
+                    "game's auto-follow delay resume; false keeps native auto-follow suppressed "
+                    "during MnK gameplay");
 REXCVAR_DEFINE_DOUBLE(mnk_stick_deadzone, 0.24, "Input",
                       "Right stick deflection the slowest mouse movement maps to, so it gets past "
                       "the game's own stick dead zone")
     .range(0.0, 0.9);
+REXCVAR_DEFINE_BOOL(mnk_raw_camera, true, "Input",
+                    "Direct raw mouse camera rotation instead of right stick emulation; false "
+                    "restores the legacy virtual stick for A/B comparison")
+    .debug_only();
 
 // A binding is a key name or several separated by commas ("Space,Enter"). Mouse:
 // LMB, RMB, MMB, Mouse4, Mouse5, WheelUp, WheelDown.
@@ -114,6 +122,12 @@ void MnkInputDriver::OnWindowAvailable(rex::ui::Window* window) {
 }
 
 void MnkInputDriver::OnClosing(rex::ui::UIEvent&) {
+  capture_requested_.store(false);
+  {
+    std::lock_guard lock(state_mutex_);
+    mouse_dx_ = mouse_dy_ = 0;
+    raw_mouse_dx_ = raw_mouse_dy_ = 0;
+  }
   if (attached_window_) {
     if (mouse_captured_) {
       mouse_captured_ = false;
@@ -137,6 +151,18 @@ std::vector<InputDevice> MnkInputDriver::GetDevices() {
 
 bool MnkInputDriver::IsEnabled() const {
   return REXCVAR_GET(mnk_mode);
+}
+
+bool MnkInputDriver::RawCameraEnabled() const {
+  return IsEnabled() && REXCVAR_GET(mnk_raw_camera);
+}
+
+bool MnkInputDriver::CanRawLook() const {
+  if (!RawCameraEnabled() || !has_focus_ || !is_active() || menu_pointer_active_ ||
+      !attached_window_ || !attached_window_->IsMouseCaptureAllowed()) {
+    return false;
+  }
+  return !rex::ui::IsOverlayInputActive() || raw_look_override_.load();
 }
 
 static bool IsBindPressed(const bool (&key_down)[256], const std::string& cvar_val) {
@@ -282,24 +308,34 @@ X_RESULT MnkInputDriver::GetState(uint32_t user_index, X_INPUT_STATE* out_state)
   // how fast the mouse moves. Recomputed at most every few milliseconds so
   // several polls in one frame get the same value instead of the first one
   // taking all the movement, and averaged over two updates against jitter.
-  double interval =
-      std::chrono::duration<double>(now - stick_update_time_).count();
-  if (interval >= 0.004) {
-    interval = std::min(interval, 0.1);
-    double velocity_x = mouse_dx_ / interval;
-    double velocity_y = mouse_dy_ / interval;
+  // With the raw camera channel on, mouse movement never reaches the stick.
+  int32_t rx = 0;
+  int32_t ry = 0;
+  if (RawCameraEnabled()) {
     mouse_dx_ = 0;
     mouse_dy_ = 0;
-    stick_update_time_ = now;
-    double smoothed_x = 0.5 * (velocity_x + prev_velocity_x_);
-    double smoothed_y = 0.5 * (velocity_y + prev_velocity_y_);
-    prev_velocity_x_ = velocity_x;
-    prev_velocity_y_ = velocity_y;
-    stick_rx_ = MouseVelocityToStick(smoothed_x);
-    stick_ry_ = MouseVelocityToStick(REXCVAR_GET(mnk_invert_y) ? smoothed_y : -smoothed_y);
+    prev_velocity_x_ = prev_velocity_y_ = 0;
+    stick_rx_ = stick_ry_ = 0;
+    stick_update_time_ = {};
+  } else {
+    double interval = std::chrono::duration<double>(now - stick_update_time_).count();
+    if (interval >= 0.004) {
+      interval = std::min(interval, 0.1);
+      double velocity_x = mouse_dx_ / interval;
+      double velocity_y = mouse_dy_ / interval;
+      mouse_dx_ = 0;
+      mouse_dy_ = 0;
+      stick_update_time_ = now;
+      double smoothed_x = 0.5 * (velocity_x + prev_velocity_x_);
+      double smoothed_y = 0.5 * (velocity_y + prev_velocity_y_);
+      prev_velocity_x_ = velocity_x;
+      prev_velocity_y_ = velocity_y;
+      stick_rx_ = MouseVelocityToStick(smoothed_x);
+      stick_ry_ = MouseVelocityToStick(REXCVAR_GET(mnk_invert_y) ? smoothed_y : -smoothed_y);
+    }
+    rx = stick_rx_;
+    ry = stick_ry_;
   }
-  int32_t rx = stick_rx_;
-  int32_t ry = stick_ry_;
   // Camera keys push the stick all the way, over the mouse on that axis.
   int32_t key_rx = 0;
   int32_t key_ry = 0;
@@ -395,8 +431,11 @@ void MnkInputDriver::CenterCursor() {
     return;
   int32_t cx = static_cast<int32_t>(attached_window_->GetActualLogicalWidth() / 2);
   int32_t cy = static_cast<int32_t>(attached_window_->GetActualLogicalHeight() / 2);
-  prev_mouse_x_ = cx;
-  prev_mouse_y_ = cy;
+  {
+    std::lock_guard lock(state_mutex_);
+    prev_mouse_x_ = cx;
+    prev_mouse_y_ = cy;
+  }
 #if REX_PLATFORM_WIN32
   auto* win32_window = dynamic_cast<rex::ui::Win32Window*>(attached_window_);
   if (win32_window && win32_window->hwnd()) {
@@ -423,12 +462,42 @@ int32_t MnkInputDriver::MouseVelocityToStick(double velocity) const {
   return int32_t(velocity < 0.0 ? -value : value);
 }
 
+bool MnkInputDriver::TakeRawMouseDelta(int64_t* dx, int64_t* dy) {
+  std::lock_guard lock(state_mutex_);
+  const bool active = mouse_captured_ && CanRawLook();
+  int64_t x = 0, y = 0;
+  if (active) {
+    x = raw_mouse_dx_;
+    y = raw_mouse_dy_;
+  }
+  raw_mouse_dx_ = 0;
+  raw_mouse_dy_ = 0;
+  if (dx)
+    *dx = x;
+  if (dy)
+    *dy = y;
+  return x != 0 || y != 0;
+}
+
+bool MnkInputDriver::HasRawMouseDelta() {
+  std::lock_guard lock(state_mutex_);
+  return raw_mouse_dx_ != 0 || raw_mouse_dy_ != 0;
+}
+
+void MnkInputDriver::SetRawMouseLookOverride(bool active) {
+  if (raw_look_override_.exchange(active) == active)
+    return;
+  std::lock_guard lock(state_mutex_);
+  raw_mouse_dx_ = raw_mouse_dy_ = 0;
+}
+
 void MnkInputDriver::SetMenuPointerActive(bool active) {
   if (menu_pointer_active_.exchange(active) == active)
     return;
   {
     std::lock_guard lock(state_mutex_);
     mouse_dx_ = mouse_dy_ = 0;
+    raw_mouse_dx_ = raw_mouse_dy_ = 0;
     stick_rx_ = stick_ry_ = 0;
     prev_velocity_x_ = prev_velocity_y_ = 0;
     stick_update_time_ = {};
@@ -440,11 +509,12 @@ void MnkInputDriver::UpdateMouseCapture() {
   if (!attached_window_)
     return;
 
-  bool should_capture =
-      IsEnabled() && has_focus_ && is_active() && !menu_pointer_active_ &&
-      !rex::ui::IsOverlayInputActive();
-  if (should_capture != capture_requested_) {
-    capture_requested_ = should_capture;
+  const bool raw_override = RawCameraEnabled() && raw_look_override_.load();
+  bool should_capture = attached_window_->IsMouseCaptureAllowed() && IsEnabled() && has_focus_ &&
+                        is_active() && !menu_pointer_active_ &&
+                        (!rex::ui::IsOverlayInputActive() || raw_override);
+  if (should_capture != capture_requested_.load()) {
+    capture_requested_.store(should_capture);
     // Window mouse capture and cursor changes belong to the UI thread (GTK
     // isn't thread-safe, and Win32 capture is per thread).
     std::shared_ptr<std::atomic<bool>> alive = alive_;
@@ -456,7 +526,8 @@ void MnkInputDriver::UpdateMouseCapture() {
   }
 
   // Without relative motion events, keep the cursor centered so it doesn't
-  // stop at the edges.
+  // stop at the edges. Windows reports raw relative motion instead; recentring
+  // there would fight the hidden cursor and alias the deltas.
   if (mouse_captured_ && !attached_window_->ReportsRelativeMouseMotion()) {
     CenterCursor();
   }
@@ -465,20 +536,43 @@ void MnkInputDriver::UpdateMouseCapture() {
 void MnkInputDriver::ApplyMouseCapture(bool capture) {
   if (!attached_window_)
     return;
-  if (capture && !mouse_captured_ && has_focus_) {
+  if (capture) {
+    if (!attached_window_->IsMouseCaptureAllowed() || !attached_window_->HasFocus() ||
+        !has_focus_) {
+      // The deferred request could not be applied because a non-client
+      // interaction or focus loss began before it ran. Clear the latch so the
+      // polling thread requests capture again once it is allowed.
+      capture_requested_.store(false, std::memory_order_relaxed);
+      return;
+    }
+    if (!mouse_captured_) {
+      {
+        // No spike from movement before the capture.
+        std::lock_guard lock(state_mutex_);
+        mouse_dx_ = 0;
+        mouse_dy_ = 0;
+        raw_mouse_dx_ = 0;
+        raw_mouse_dy_ = 0;
+      }
+      mouse_captured_ = true;
+      attached_window_->SetCursorVisibility(rex::ui::Window::CursorVisibility::kHidden);
+      attached_window_->CaptureMouse();
+      // Without relative motion events the cursor has to wrap; raw input on
+      // Windows reports relative motion itself, so leave the cursor alone.
+      if (!attached_window_->ReportsRelativeMouseMotion())
+        CenterCursor();
+      if (std::getenv("REX_MNK_LOG")) {
+        REXLOG_INFO("MnK: mouse captured");
+      }
+    }
+  } else if (mouse_captured_) {
     {
-      // No spike from movement before the capture.
       std::lock_guard lock(state_mutex_);
       mouse_dx_ = 0;
       mouse_dy_ = 0;
+      raw_mouse_dx_ = 0;
+      raw_mouse_dy_ = 0;
     }
-    mouse_captured_ = true;
-    attached_window_->SetCursorVisibility(rex::ui::Window::CursorVisibility::kHidden);
-    attached_window_->CaptureMouse();
-    if (std::getenv("REX_MNK_LOG")) {
-      REXLOG_INFO("MnK: mouse captured");
-    }
-  } else if (!capture && mouse_captured_) {
     mouse_captured_ = false;
     attached_window_->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);
     attached_window_->ReleaseMouse();
@@ -569,8 +663,17 @@ void MnkInputDriver::OnMouseMove(rex::ui::MouseEvent& e) {
   // Windows reporting relative motion send it separately (positions then only
   // reflect the window keeping the hidden cursor inside).
   if (!attached_window_ || !attached_window_->ReportsRelativeMouseMotion()) {
-    mouse_dx_ += x - prev_mouse_x_;
-    mouse_dy_ += y - prev_mouse_y_;
+    const int64_t dx = int64_t(x) - prev_mouse_x_;
+    const int64_t dy = int64_t(y) - prev_mouse_y_;
+    if (RawCameraEnabled()) {
+      if (mouse_captured_ && CanRawLook()) {
+        raw_mouse_dx_ += dx;
+        raw_mouse_dy_ += dy;
+      }
+    } else {
+      mouse_dx_ += int32_t(dx);
+      mouse_dy_ += int32_t(dy);
+    }
   }
   prev_mouse_x_ = x;
   prev_mouse_y_ = y;
@@ -580,8 +683,15 @@ void MnkInputDriver::OnMouseRelativeMove(rex::ui::MouseEvent& e) {
   if (!IsEnabled() || !has_focus_ || !mouse_captured_)
     return;
   std::lock_guard lock(state_mutex_);
-  mouse_dx_ += e.x();
-  mouse_dy_ += e.y();
+  if (RawCameraEnabled()) {
+    if (CanRawLook()) {
+      raw_mouse_dx_ += e.x();
+      raw_mouse_dy_ += e.y();
+    }
+  } else {
+    mouse_dx_ += e.x();
+    mouse_dy_ += e.y();
+  }
 }
 
 void MnkInputDriver::OnMouseWheel(rex::ui::MouseEvent& e) {
@@ -599,9 +709,12 @@ void MnkInputDriver::OnMouseWheel(rex::ui::MouseEvent& e) {
 void MnkInputDriver::OnLostFocus(rex::ui::UISetupEvent&) {
   std::lock_guard lock(state_mutex_);
   has_focus_ = false;
+  capture_requested_.store(false);
   std::memset(key_down_, 0, sizeof(key_down_));
   mouse_dx_ = 0;
   mouse_dy_ = 0;
+  raw_mouse_dx_ = 0;
+  raw_mouse_dy_ = 0;
   if (mouse_captured_ && attached_window_) {
     mouse_captured_ = false;
     attached_window_->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);

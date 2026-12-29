@@ -299,6 +299,9 @@ class Window {
   // Desired state stored by the common Window, externally modifiable, read-only
   // in the implementation.
   bool IsMouseCaptureRequested() const { return mouse_capture_request_count_ != 0; }
+  // Whether mouse capture, cursor confinement and cursor hiding may currently
+  // engage. Implementations return false during non-client move/size drags.
+  virtual bool IsMouseCaptureAllowed() const { return true; }
   // Whether OnMouseRelativeMove events are sent while the mouse is captured
   // (otherwise relative motion has to be derived from OnMouseMove positions).
   virtual bool ReportsRelativeMouseMotion() const { return false; }

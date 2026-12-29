@@ -10,6 +10,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -45,6 +46,10 @@ class Win32Window : public Window {
   void* GetNativeWindowHandle() const override { return reinterpret_cast<void*>(hwnd_); }
 
   uint32_t GetMediumDpi() const override;
+  bool IsMouseCaptureAllowed() const override {
+    return !mouse_capture_blocked_.load(std::memory_order_relaxed);
+  }
+  bool ReportsRelativeMouseMotion() const override { return true; }
 
  protected:
   bool OpenImpl() override;
@@ -93,6 +98,11 @@ class Win32Window : public Window {
                       WindowDestructionReceiver& destruction_receiver);
 
   void SetCursorIfFocusedOnClientArea(HCURSOR cursor) const;
+  // Confine the cursor to the client area while captured and focused.
+  void UpdateCursorClip() const;
+  // Block capture and release the Win32 capture/clip if a non-client drag or
+  // move/size modal loop is active.
+  void RefreshMouseCaptureBlock();
   void SetCursorAutoHideTimer();
   static void NTAPI AutoHideCursorTimerCallback(void* parameter, BOOLEAN timer_or_wait_fired);
 
@@ -106,6 +116,11 @@ class Win32Window : public Window {
   HICON icon_ = nullptr;
 
   uint32_t dpi_ = USER_DEFAULT_SCREEN_DPI;
+
+  bool in_move_size_loop_ = false;
+  bool capture_requires_client_click_ = false;
+  uint32_t non_client_buttons_down_ = 0;
+  std::atomic<bool> mouse_capture_blocked_{false};
 
   // hwnd_ may be accessed by the cursor hiding timer callback from a separate
   // thread, but the timer can be active only with a valid window anyway.

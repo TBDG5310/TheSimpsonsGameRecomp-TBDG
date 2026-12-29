@@ -43,6 +43,15 @@ class MnkInputDriver final : public InputDriver,
   std::vector<InputDevice> GetDevices() override;
   void SetMenuPointerActive(bool active);
 
+  // Direct camera look: mouse movement in counts since the last call,
+  // independent of GetState polling. Null outputs discard the movement.
+  bool TakeRawMouseDelta(int64_t* dx, int64_t* dy);
+  bool HasRawMouseDelta();
+  // Whether raw camera look can currently receive mouse movement.
+  bool CanRawLook() const;
+  // Free camera: keep raw mouse look active while it holds overlay input.
+  void SetRawMouseLookOverride(bool active);
+
   // WindowInputListener
   void OnKeyDown(rex::ui::KeyEvent& e) override;
   void OnKeyUp(rex::ui::KeyEvent& e) override;
@@ -60,6 +69,7 @@ class MnkInputDriver final : public InputDriver,
  private:
   uint32_t UserIndex() const;
   bool IsEnabled() const;
+  bool RawCameraEnabled() const;
   void CenterCursor();
   // From GetState (the game's thread): requests capturing or releasing the
   // mouse, which the windowing systems only allow on the UI thread.
@@ -98,8 +108,14 @@ class MnkInputDriver final : public InputDriver,
   double prev_velocity_y_ = 0.0;
   int32_t stick_rx_ = 0;
   int32_t stick_ry_ = 0;
-  // Game thread: the capture state last requested from the UI thread.
-  bool capture_requested_ = false;
+  // Raw mouse movement for direct camera look, accumulated on the UI thread
+  // while captured and consumed on the game thread.
+  int64_t raw_mouse_dx_ = 0;
+  int64_t raw_mouse_dy_ = 0;
+  std::atomic<bool> raw_look_override_{false};
+  // Game thread: the capture state last requested from the UI thread. The
+  // window focus handler clears it so focus regain asks for capture again.
+  std::atomic<bool> capture_requested_{false};
   std::atomic<bool> mouse_captured_{false};
   std::atomic<bool> menu_pointer_active_{false};
   std::atomic<bool> has_focus_{true};

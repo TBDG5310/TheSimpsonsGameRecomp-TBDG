@@ -37,6 +37,10 @@ bool IsOverlayInputActive() {
   return overlay_input_count.load(std::memory_order_relaxed) > 0;
 }
 
+int OverlayInputCount() {
+  return overlay_input_count.load(std::memory_order_relaxed);
+}
+
 ImGuiDialog::ImGuiDialog(ImGuiDrawer* imgui_drawer) : imgui_drawer_(imgui_drawer) {
   imgui_drawer_->AddDialog(this);
 }

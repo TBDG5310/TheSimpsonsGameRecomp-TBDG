@@ -10,6 +10,8 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <array>
 #include <mutex>
@@ -61,6 +63,14 @@ class InputSystem : public system::IInputSystem {
   void SetMenuInputCapture(bool capture);
   // A native menu needs a cursor while retaining keyboard/controller input.
   void SetMenuPointerActive(bool active);
+  bool IsMenuPointerActive() const;
+  // Direct camera look: raw mouse movement in counts from the MnK driver,
+  // independent of controller state polling. Null outputs discard it.
+  bool TakeRawMouseDelta(int64_t* dx, int64_t* dy);
+  bool HasRawMouseDelta();
+  bool CanRawLook() const;
+  // Free camera: keep raw mouse look active while it holds overlay input.
+  void SetRawMouseLookOverride(bool active);
 
  private:
   struct DeviceSource {
@@ -93,6 +103,7 @@ class InputSystem : public system::IInputSystem {
   std::array<uint16_t, 4> release_buttons_{};
   std::array<uint8_t, 4> release_triggers_{};
   uint64_t activity_order_ = 0;
+  std::atomic<bool> menu_pointer_active_{false};
   bool menu_input_capture_ = false;
   uint32_t menu_player_ = 0;
   uint32_t last_active_player_ = 0;

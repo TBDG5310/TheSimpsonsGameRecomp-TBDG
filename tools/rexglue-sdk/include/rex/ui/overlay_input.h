@@ -15,5 +15,7 @@ namespace rex::ui {
 void AcquireOverlayInput();
 void ReleaseOverlayInput();
 bool IsOverlayInputActive();
+// Number of active overlay input holders (for owners checking for others).
+int OverlayInputCount();
 
 }  // namespace rex::ui
