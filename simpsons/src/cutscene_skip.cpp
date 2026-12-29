@@ -341,6 +341,10 @@ bool CutsceneSkipPromptPlayer(uint32_t* player, bool* keyboard) {
   return true;
 }
 
+bool CutscenePlaying() {
+  return g_alive.load() && g_movie.load() != 0;
+}
+
 void TickCutsceneSkip(PPCContext& ctx, uint8_t* base) {
   if (!Enabled()) {
     g_ready = false;

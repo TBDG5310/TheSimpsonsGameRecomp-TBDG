@@ -17,3 +17,5 @@ void ShutdownCutsceneSkip();
 void TickCutsceneSkip(PPCContext& ctx, uint8_t* base);
 void DrawCutsceneSkip(PPCContext& ctx, uint8_t* base);
 bool CutsceneSkipPromptPlayer(uint32_t* player, bool* keyboard);
+// A story/cutscene movie is playing.
+bool CutscenePlaying();

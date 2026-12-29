@@ -22,6 +22,10 @@ inline uint8_t* GuestToHost(uint8_t* base, uint32_t address) {
   return const_cast<uint8_t*>(GuestToHost(static_cast<const uint8_t*>(base), address));
 }
 
+inline uint8_t LoadGuestU8(const uint8_t* base, uint32_t address) {
+  return *GuestToHost(base, address);
+}
+
 inline uint32_t LoadGuestU32(const uint8_t* base, uint32_t address) {
   uint32_t value;
   std::memcpy(&value, GuestToHost(base, address), sizeof(value));

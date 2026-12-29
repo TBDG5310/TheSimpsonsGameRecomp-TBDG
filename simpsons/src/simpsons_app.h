@@ -5,8 +5,10 @@
 #pragma once
 
 
+#include <rex/input/input_system.h>
 #include <rex/rex_app.h>
 #include <rex/runtime.h>
+#include "camera_input.h"
 #include "achievements.h"
 #include "game_menu.h"
 #include "game_prompts.h"
@@ -37,7 +39,7 @@ class Window;
 }
 
 // freecam.cpp: the free camera's key binds and keyboard listener.
-void InitFreecam(rex::ui::Window* window);
+void InitFreecam(rex::Runtime* runtime, rex::ui::Window* window);
 void ShutdownFreecam(rex::ui::Window* window);
 
 // eye_shading.cpp: patches the characters' eye shading into the loaded image.
@@ -89,7 +91,8 @@ class SimpsonsApp : public rex::ReXApp {
     host_memory::Init(runtime()->memory());
     modkit_game::InitText(runtime());
     widescreen::Init(window());
-    InitFreecam(window());
+    InitCameraInput(dynamic_cast<rex::input::InputSystem*>(runtime()->input_system()));
+    InitFreecam(runtime(), window());
     photo_mode::Init(runtime());
     InitGamePrompts(runtime());
     InitGameMenu(runtime(), window(), config_path());

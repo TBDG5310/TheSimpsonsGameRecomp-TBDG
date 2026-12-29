@@ -35,9 +35,8 @@ REXCVAR_DEFINE_DOUBLE(mnk_sensitivity, 1.0, "Input", "Mouse sensitivity for righ
     .range(0.01, 10.0);
 REXCVAR_DEFINE_BOOL(mnk_invert_y, false, "Input", "Invert vertical mouse look");
 REXCVAR_DEFINE_BOOL(mnk_camera_autofollow, true, "Input",
-                    "Hold MnK camera manual look briefly after mouse movement, then let the "
-                    "game's auto-follow delay resume; false keeps native auto-follow suppressed "
-                    "during MnK gameplay");
+                    "Allow the game's native auto-follow camera to resume after mouse movement "
+                    "stops; false keeps native auto-follow disabled during MnK gameplay");
 REXCVAR_DEFINE_DOUBLE(mnk_stick_deadzone, 0.24, "Input",
                       "Right stick deflection the slowest mouse movement maps to, so it gets past "
                       "the game's own stick dead zone")
