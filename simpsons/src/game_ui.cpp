@@ -68,7 +68,7 @@ namespace {
 using simpsons::LoadGuestU32;
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t kFrontendState = 0x82D08C98;  // 7 or 9 in play (LevelRunning)
+constexpr uint32_t kFrontendState = 0x82D08C98;  // 7, 9, 0x15 or 0x16 in play
 constexpr uint16_t kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008;
 constexpr uint16_t kStart = 0x0010, kBack = 0x0020, kLB = 0x0100, kRB = 0x0200;
 constexpr uint16_t kA = 0x1000, kB = 0x2000, kX = 0x4000, kY = 0x8000;

@@ -47,10 +47,12 @@ bool Notifying();
 // The achievements can be looked at: a save is loaded.
 bool InGame();
 // The front end's state (0x82D08C98) while a level runs. It is 9 once a save
-// has been loaded, but 7 after starting a New Game, until a later load; menus
-// over the level show through 0x82D572DC instead (1 while one is up).
+// has been loaded, 7 after starting a New Game until a later load, and 0x15
+// (Episode Replay) or 0x16 (Time Challenge) when playing one of those modes.
+// Menus over the level show through 0x82D572DC instead (1 while one is up).
 inline bool LevelRunning(uint32_t front_end_state) {
-  return front_end_state == 7 || front_end_state == 9;
+  return front_end_state == 7 || front_end_state == 9 ||
+         front_end_state == 0x15 || front_end_state == 0x16;
 }
 
 // The XInputGetState thunk. True when the game must see *game_buttons instead
