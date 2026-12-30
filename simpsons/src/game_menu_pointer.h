@@ -21,6 +21,10 @@ void GameMenuPointerScreenClosed(uint32_t screen);
 void InvalidateGameMenuPointer();
 bool GameMenuPointerActive();
 bool GameMenuPointerUsesKeyboard();
+// Whether the active front-end screen is the title splash or a save slot or
+// confirmation screen. These use their own polling and delete bind handling.
+bool GameMenuPointerTitleScreen();
+bool GameMenuPointerSavePrompts();
 void GameMenuPointerInputSource(int source);
 bool GameMenuPointerUsesTouch();
 // The deepest of the game's screens that is showing (game thread), or 0.

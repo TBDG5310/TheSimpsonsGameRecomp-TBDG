@@ -643,6 +643,12 @@ bool InputSystem::IsMenuPointerActive() const {
   return menu_pointer_active_.load();
 }
 
+void InputSystem::SetMnkButtonSuppression(uint16_t buttons) {
+  for (const auto& driver : drivers_)
+    if (auto* keyboard = dynamic_cast<mnk::MnkInputDriver*>(driver.get()))
+      keyboard->SetSuppressedButtons(buttons);
+}
+
 bool InputSystem::TakeRawMouseDelta(int64_t* dx, int64_t* dy) {
   int64_t total_x = 0, total_y = 0;
   bool any = false;

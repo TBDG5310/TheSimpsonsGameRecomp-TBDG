@@ -33,6 +33,25 @@ During play the front-end state (`0x82D08C98`) is 9 after loading a save but 7 a
 New Game (until a later load; `game_ui::LevelRunning` accepts both), and `0x82D572DC` is 1 while a
 menu is up (2 otherwise); it is copied from `0x82D572E0` by `sub_82691208`.
 
+Saved Games is the front end's `PickSlot` page (`sub_8239F330`) and can be shown in state 6 or 7;
+an active native screen there is a menu even though state 7 also runs New Game play. The title
+splash uses `sub_823B12E0`; it accepts Confirm or Start, shows `Enter` for keyboard prompts, and
+advances on a click or tap anywhere. In MnK mode the Saved Games Delete action shows the
+native keyboard keycap as `[Del] Delete`, its Delete text is clickable, and the local Delete key
+(`VK_DELETE`) triggers the same action once. Both are guarded by the game's own
+`ActiveMenu.DeleteButton._visible`, so empty New Game slots cannot be deleted; the MnK driver
+masks its generated X button while `PickSlot` or a confirmation popup is active, leaving
+controller X prompts, controller behaviour and the bindings themselves untouched. The
+confirmation popup Yes/No labels are clickable, and the screen behind a popup is ignored once a
+popup is active (until the popup's own text starts). The modal marker list covers the shared
+confirmation labels, `$TCR_` storage and notice dialogs, `$FE_Autosave`, large Yes/No choices,
+`$FE_` questions ending in `_query` (load, pause Exit and quit) and `$FE_Dialog_` dialogs such as
+Episode Locked. Pause Exit, load, delete and Episode Locked were checked live; their targets stay
+clickable and the screen behind is ignored. The game's delete question wraps its highlighted
+No/Yes choice with up/down before accepting; the pointer reads its native highlight colour so
+controller stick, keyboard and mouse stay in sync, and reproduces the selection step when
+hovering to highlight or clicking a text choice.
+
 **Notepad** (input `sub_82399D98`, movie `_level2`, clip `GoalsRoot.EpisodeGoals`): A and B turn
 pages, Back closes it, key 13 asks `GoalsRoot.EpisodeGoals.CanAccessBusStop` and, if allowed,
 closes the notepad to open the bus stop map. Its Y button is the text `$FE_Button_EPGoalsMOHMap`,

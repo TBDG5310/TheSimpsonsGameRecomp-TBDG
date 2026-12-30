@@ -106,6 +106,19 @@ the same target on the same page; cancellation and releases outside the target d
 it. A second touch cannot complete the first touch's gesture. Menu mode releases mouse capture
 and clears accumulated camera movement without taking controller navigation away.
 
+The title splash shows `Enter` for keyboard prompts and advances on a click or tap anywhere. On the
+native Saved Games PickSlot page the MnK Delete action shows `[Del] Delete`: the local Delete key
+(`VK_DELETE`) and clicking the Delete text both invoke it, guarded by the game's
+`ActiveMenu.DeleteButton._visible` so empty New Game slots are ignored. The MnK driver's X
+button is masked while that page or a confirmation popup is active so LMB remains a pointer
+action; controller X prompts, controller behaviour and the bindings themselves are unchanged.
+Confirmation popup text choices are clickable too: the load question uses Enter/Esc labels,
+while the game's delete question wraps its highlighted No/Yes choice with up/down before
+accepting; the pointer reads the popup's native highlight colour so keyboard, controller and
+mouse stay in sync, hovering a choice highlights it and clicking confirms it. While a popup is
+active, the screen behind it is not recorded as targets, and the popup's own targets persist
+across frames so press and release match.
+
 Android reads the native menu state to hide the touch gamepad and its layout editor while a menu
 is open. SDL then sends touches directly to the same native targets. Device playtests remain
 separate from cross-compilation and package checks.

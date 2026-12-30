@@ -356,6 +356,7 @@ X_RESULT MnkInputDriver::GetState(uint32_t user_index, X_INPUT_STATE* out_state)
     return static_cast<int16_t>(std::clamp(v, (int32_t)INT16_MIN, (int32_t)INT16_MAX));
   };
 
+  buttons &= uint16_t(~suppressed_buttons_.load(std::memory_order_relaxed));
   packet_number_++;
 
   // Debugging (REX_MNK_LOG): log changes of the emulated controller state.
@@ -487,6 +488,10 @@ void MnkInputDriver::SetRawMouseLookOverride(bool active) {
     return;
   std::lock_guard lock(state_mutex_);
   raw_mouse_dx_ = raw_mouse_dy_ = 0;
+}
+
+void MnkInputDriver::SetSuppressedButtons(uint16_t buttons) {
+  suppressed_buttons_.store(buttons, std::memory_order_relaxed);
 }
 
 void MnkInputDriver::SetMenuPointerActive(bool active) {

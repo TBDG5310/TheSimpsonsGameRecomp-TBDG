@@ -226,6 +226,9 @@ ButtonPrompt CurrentPrompt(uint32_t player, PromptButton button) {
   if (touch && !tap && !direction && button != PromptButton::kB)
     return g_input->GetButtonPrompt(player, button);
   auto prompt = rex::input::MakeButtonPrompt(PromptStyle::kKeyboard, button);
+  // The title splash accepts Confirm (Space/Enter) and tap/click anywhere.
+  if (!touch && button == PromptButton::kStart && GameMenuPointerTitleScreen())
+    prompt.label = "Enter";
   // Navigation inside Options uses these menu keys independently of gameplay
   // bindings, including when keyboard gameplay has not been enabled yet.
   switch (button) {
@@ -235,6 +238,10 @@ ButtonPrompt CurrentPrompt(uint32_t player, PromptButton button) {
     case PromptButton::kX:
       if (saves && !touch) {
         prompt.label = game_ui::SavesKeyboard() ? "Backspace" : "F2";
+        break;
+      }
+      if (!touch && GameMenuPointerSavePrompts()) {
+        prompt.label = "Del";
         break;
       }
       [[fallthrough]];

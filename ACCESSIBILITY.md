@@ -11,7 +11,8 @@ dark themes. See [Configuration](README.md#configuration) for the available sett
 
 ## Known limits
 
-- In-game prompts still show controller buttons when playing with a keyboard and mouse.
+- Most prompts follow the active input, but button names baked into artwork and some original
+  prompts still show controller buttons when playing with a keyboard and mouse.
 - Screen-reader support and full keyboard navigation in the launcher have not been verified.
 - The game retains much of the original interface. Text scaling, contrast and colour accessibility
   have not been fully assessed.

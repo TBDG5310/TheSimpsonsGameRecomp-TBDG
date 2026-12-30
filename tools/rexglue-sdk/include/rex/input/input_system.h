@@ -64,6 +64,9 @@ class InputSystem : public system::IInputSystem {
   // A native menu needs a cursor while retaining keyboard/controller input.
   void SetMenuPointerActive(bool active);
   bool IsMenuPointerActive() const;
+  // MnK-generated controller buttons hidden while a native menu handles the
+  // action itself (physical controllers are unaffected).
+  void SetMnkButtonSuppression(uint16_t buttons);
   // Direct camera look: raw mouse movement in counts from the MnK driver,
   // independent of controller state polling. Null outputs discard it.
   bool TakeRawMouseDelta(int64_t* dx, int64_t* dy);

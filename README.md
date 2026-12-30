@@ -77,7 +77,8 @@ See the [release notes](.github/release-notes.md).
   their original logic cadence, physics uses fixed steps and videos keep their authored timing.
   Some campaign scripts still need higher-rate checks.
 - Settings inside the game's own main and pause menus, including live changes where supported.
-  Mouse clicks and touch work on native menu rows, sliders, episode/movie browsers and maps.
+  Mouse clicks and touch work on native menu rows, sliders, footer prompts, confirmation
+  popups, episode/movie browsers and maps.
 - Independent player assignments and font-based prompts for Xbox, PlayStation, Nintendo,
   Steam Deck and keyboard. Keyboard/mouse and a controller can share a two-player game.
 - Two-player split-screen free roam in Springfield, using the game's own co-op players and
@@ -429,7 +430,12 @@ with Downloads and Credits under Extras.
 
 The original menus also accept mouse clicks and touch input. Point at a row to select it, click
 or tap to activate it, and use the on-screen Back button or right click to return. Tap the left
-or right side of a slider or choice to adjust it, or use the mouse wheel. In Replay Episode,
+or right side of a slider or choice to adjust it, or use the mouse wheel. The title screen can be
+dismissed with Enter, Space, or a mouse click or tap anywhere on screen. Confirmation popups
+also accept mouse clicks alongside keyboard and controller input. On the Saved Games screen, the
+delete prompt shows `[Del] Delete` for keyboard and mouse, while controllers keep their usual
+button prompt. Clicking the Delete label or pressing the Delete key opens the delete confirmation
+popup for the selected save slot; empty slots marked `New Game` do nothing. In Replay Episode,
 the movie browser and the clichés, tap the arrows or a picture beside the current one, or swipe
 sideways; tap the current episode or movie to play it, and tap a playing movie to stop it.
 Keyboard and controller navigation remain available.

@@ -92,6 +92,12 @@ constexpr uint32_t kClichesInput = 0x82392960;
 constexpr uint32_t kMoviesInput = 0x8239A7A0;
 // The front end's own screen. Replay Episode is its EpisodeSelect page.
 constexpr uint32_t kFrontEndInput = 0x8239F330;
+// The title splash screen and the common confirmation popup. The delete
+// question wraps between its Yes/No labels with up/down and accepts the
+// highlighted one, so its click targets make the same two-step choice.
+constexpr uint32_t kTitleInput = 0x823B12E0;
+constexpr uint32_t kPopupInput = 0x823A7FC0;
+constexpr int kPopupChoiceYes = 32, kPopupChoiceNo = 33;
 // The screens' movies are laid out on a 512x448 stage stretched over the frame.
 constexpr float kStageWidth = 512, kStageHeight = 448;
 // A drag this far across the frame, mostly sideways, turns a carousel.
@@ -119,8 +125,10 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     alive_ = active_ = false;
     g_native_menu_active = false;
     rex::input::ClearMenuButtons();
-    if (input_)
+    if (input_) {
       input_->SetMenuPointerActive(false);
+      input_->SetMnkButtonSuppression(0);
+    }
     if (window_) {
       window_->RemoveInputListener(this);
       window_->RemoveListener(this);
@@ -158,21 +166,44 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     pressed_ = {};
     pressed_.key = -1;
     refresh_after_ = {};
+    delete_popup_ = false;
+    delete_yes_ = false;
+    delete_no_text_ = 0;
+    delete_yes_text_ = 0;
+    delete_unselected_color_ = 0;
+    pending_confirm_ = 0;
+    popup_targets_ = false;
+    hover_choice_ = 0;
+    hover_pending_ = false;
   }
   bool active() const { return alive_ && active_; }
   uint32_t screen() const { return screen_; }
   bool keyboard() const { return active() && source_ == 1; }
   bool touch() const { return active() && source_ == 2; }
+  bool title_screen() const { return active() && title_.load(); }
+  bool save_prompts() const { return active() && save_prompts_.load(); }
 
   void Tick(PPCContext& ctx, uint8_t* base) {
     if (!alive_)
       return;
+    ++frame_;
     TestInput();
-    const bool menu = !game_ui::LevelRunning(LoadGuestU32(base, 0x82D08C98)) ||
-                      LoadGuestU32(base, 0x82D572DC) == 1;
-    uint32_t screen = 0;
+    const uint32_t front_state = LoadGuestU32(base, 0x82D08C98);
+    const uint32_t pause_mode = LoadGuestU32(base, 0x82D572DC);
     std::erase_if(screens_,
                   [base](const Screen& s) { return LoadGuestU32(base, s.address) != s.table; });
+    bool menu = !game_ui::LevelRunning(front_state) || pause_mode == 1;
+    if (!menu && front_state == 7) {
+      // States 7 and 9 are both used for play, but Saved Games also uses 7.
+      // An active native screen there is a front-end menu, not the HUD.
+      for (const auto& s : screens_) {
+        if (LoadGuestU32(base, s.address + 28) == 1) {
+          menu = true;
+          break;
+        }
+      }
+    }
+    uint32_t screen = 0;
     if (menu) {
       unsigned deepest = 0;
       for (auto it = screens_.rbegin(); it != screens_.rend(); ++it) {
@@ -194,8 +225,7 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
       if (REXCVAR_GET(menu_pointer_log)) {
         const auto table = screen ? LoadGuestU32(base, screen) : 0;
         REXLOG_INFO("[menu-pointer] screen {:08X} input {:08X}, state {} mode {}", screen,
-                    table ? LoadGuestU32(base, table + 100) : 0, LoadGuestU32(base, 0x82D08C98),
-                    LoadGuestU32(base, 0x82D572DC));
+                    table ? LoadGuestU32(base, table + 100) : 0, front_state, pause_mode);
       }
       Invalidate();
       screen_ = screen;
@@ -203,22 +233,41 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     }
     active_ = window_ && screen_ != 0;
     g_native_menu_active = active_.load();
-    if (input_)
-      input_->SetMenuPointerActive(active_);
-    {
-      // The title screen (input method 0x8239F330) takes a tap anywhere as Start.
-      const auto table = active_ ? LoadGuestU32(base, screen_) : 0;
-      title_ = game_ui::Current() != game_ui::Screen::kSaves && table &&
-               LoadGuestU32(base, 0x82D08C98) <= 6 && LoadGuestU32(base, table + 100) == 0x8239F330;
-    }
-    if (!active_)
-      return;
-    const auto handle = LoadGuestU32(base, screen_ + 96);
+    const auto table = active_ ? LoadGuestU32(base, screen_) : 0;
+    const uint32_t handler = table ? LoadGuestU32(base, table + 100) : 0;
+    handler_.store(active_ ? handler : 0, std::memory_order_relaxed);
+    popup_targets_ = false;
+    const auto handle = active_ ? LoadGuestU32(base, screen_ + 96) : 0;
     const auto path = handle ? LoadGuestU32(base, handle) : 0;
-    if (!path)
+    if (path)
+      apt_.Bind(ctx, base, reinterpret_cast<const char*>(GuestToHost(base, path)));
+    // The title splash screen uses a startup polling loop and takes Confirm
+    // or Start anywhere on the screen.
+    title_ = active_ && path && front_state <= 6 && handler == kTitleInput;
+    // Saved Games is the front end's PickSlot page. Its Delete action is
+    // handled locally in MnK mode (Delete key or click, with Del on the
+    // keycap) and the MnK driver's X button is masked there and over its
+    // confirmation popups so LMB stays a pointer action. Controller input and
+    // the bindings themselves are untouched. The Del keycap stays while a
+    // popup is up because PickSlot's footer remains visible behind it and the
+    // popup screen can briefly have no movie path while it opens.
+    const bool popup = active_ && handler == kPopupInput;
+    const bool pick_slot =
+        active_ && path && handler == kFrontEndInput &&
+        apt_.Text("ActiveMenu._name") == "PickSlot";
+    save_prompts_ = pick_slot || popup;
+    const bool native_save_screen =
+        pick_slot && game_ui::Current() != game_ui::Screen::kSaves;
+    delete_available_.store(
+        native_save_screen && apt_.Number("ActiveMenu.DeleteButton._visible") != 0,
+        std::memory_order_relaxed);
+    if (input_) {
+      input_->SetMenuPointerActive(active_);
+      input_->SetMnkButtonSuppression(pick_slot || popup ? rex::input::X_INPUT_GAMEPAD_X : 0);
+    }
+    if (!active_ || !path)
       return;
     const std::string movie(reinterpret_cast<const char*>(GuestToHost(base, path)));
-    apt_.Bind(ctx, base, movie);
     if (probe_) {
       probe_ = false;
       Probe(base, movie);
@@ -227,12 +276,52 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
       Refresh(base);
       refresh_after_ = Clock::now() + std::chrono::milliseconds(120);
     }
+    // Read the delete question's native highlight so any controller stick
+    // movement stays in sync with the choices clicked here. The popup opens on
+    // No, so Yes starts with the unselected colour.
+    if (handler == kPopupInput && delete_popup_ &&
+        delete_no_text_ && delete_yes_text_) {
+      const uint32_t no_color = LoadGuestU32(base, delete_no_text_ + 44);
+      const uint32_t yes_color = LoadGuestU32(base, delete_yes_text_ + 44);
+      if (!delete_unselected_color_ && no_color != yes_color)
+        delete_unselected_color_ = yes_color;
+      if (delete_unselected_color_ && no_color != yes_color) {
+        const bool no_unselected = no_color == delete_unselected_color_;
+        const bool yes_unselected = yes_color == delete_unselected_color_;
+        if (no_unselected != yes_unselected)
+          delete_yes_ = no_unselected;
+      }
+    }
+    // Hovering a delete-question choice highlights it through the popup's own
+    // wrapping up/down selection step.
+    int hover = 0;
+    {
+      std::lock_guard lock(mutex_);
+      if (hover_pending_) {
+        hover = hover_choice_;
+        hover_pending_ = false;
+      }
+    }
+    if (handler == kPopupInput && delete_popup_ &&
+        (hover == kPopupChoiceYes || hover == kPopupChoiceNo)) {
+      const bool want_yes = hover == kPopupChoiceYes;
+      if (delete_yes_ != want_yes) {
+        Send(ctx, base, -1, 5);
+        delete_yes_ = want_yes;
+      }
+    }
     std::deque<Command> commands;
     uint64_t generation;
     {
       std::lock_guard lock(mutex_);
       generation = generation_;
-      commands.swap(commands_);
+      if (pending_confirm_ && frame_ >= pending_frame_ && pending_generation_ == generation) {
+        commands.push_back({-1, pending_confirm_, generation});
+        pending_confirm_ = 0;
+      }
+      for (const auto& command : commands_)
+        commands.push_back(command);
+      commands_.clear();
     }
     for (const auto& command : commands) {
       if (command.generation != generation || !screen_ || LoadGuestU32(base, screen_ + 28) != 1)
@@ -249,10 +338,33 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
         if (apt_.Number("ActiveMenu.currentSelection") != command.row)
           continue;
       }
+      if (command.key == 8 && handler == kFrontEndInput && pick_slot &&
+          game_ui::Current() != game_ui::Screen::kSaves &&
+          apt_.Number("ActiveMenu.DeleteButton._visible") == 0)
+        continue;
       if (command.pick != Pick::kNone)
         Picked(ctx, base, command);
-      else if (command.key)
-        Send(ctx, base, command.row, command.key);
+      else if (command.key) {
+        const bool delete_choice =
+            handler == kPopupInput && delete_popup_ &&
+            (command.key == kPopupChoiceYes || command.key == kPopupChoiceNo);
+        if (delete_choice) {
+          const bool want_yes = command.key == kPopupChoiceYes;
+          if (delete_yes_ != want_yes) {
+            // Up/down wraps between the two labels; one move selects the other.
+            Send(ctx, base, -1, 5);
+            delete_yes_ = want_yes;
+          }
+          pending_confirm_ = 6;
+          pending_generation_ = generation;
+          pending_frame_ = frame_ + 1;
+        } else {
+          if (handler == kPopupInput && delete_popup_ &&
+              (command.key == 4 || command.key == 5))
+            delete_yes_ = !delete_yes_;
+          Send(ctx, base, command.row, command.key);
+        }
+      }
       // An action may replace a page or close a screen. Never send the rest
       // of an old pointer gesture into the newly visible page.
       {
@@ -274,6 +386,11 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
         if (uint16_t(state.gamepad.buttons) & ~before) {
           source_ = 0;
           GameMenuSetKeyboardInput(false);
+          if (handler == kPopupInput && delete_popup_ &&
+              (state.gamepad.buttons &
+               (rex::input::X_INPUT_GAMEPAD_DPAD_UP |
+                rex::input::X_INPUT_GAMEPAD_DPAD_DOWN)))
+            delete_yes_ = !delete_yes_;
         }
         before = state.gamepad.buttons;
       }
@@ -338,7 +455,28 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
       return pointer ? reinterpret_cast<const char*>(GuestToHost(base, pointer)) : "";
     };
     const auto raw = string(84), localized = string(116);
+    const bool popup = handler_.load(std::memory_order_relaxed) == kPopupInput;
+    const bool large = scale > 1.3f && scale < 1.8f;
+    const auto is_question = [](std::string_view value) {
+      return (value.starts_with("$FE_") &&
+              (value.ends_with("_query") || value.starts_with("$FE_Dialog_"))) ||
+             value.find("Are you sure") != std::string_view::npos;
+    };
+    const bool modal_marker =
+        popup && (raw.starts_with("$TCR_") || raw == "$FE_Autosave" ||
+                  raw == "$MENU_CONFIRMATION_YES" || raw == "$MENU_CONFIRMATION_NO" ||
+                  is_question(raw) || is_question(localized) ||
+                  (large && (raw == "No" || raw == "Yes" || localized == "No" ||
+                             localized == "Yes")));
     std::lock_guard lock(mutex_);
+    // A popup draws after the screen behind it, which is still drawn and
+    // recorded. Ignore that screen's texts until the popup's own text starts;
+    // keeping the popup's targets across frames preserves press/release match.
+    if (popup && !popup_targets_) {
+      if (!modal_marker)
+        return;
+      popup_targets_ = true;
+    }
     for (size_t i = 0; i < rows_.size(); ++i) {
       const auto& row = rows_[i];
       if ((!row.text.empty() && (row.text == raw || row.text == localized)) ||
@@ -373,6 +511,27 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
       key = 9;
     if (raw == "Press START" || raw == "PRESS START" || raw == "Press Start")
       key = 1;
+    // Confirmation popups and Saved Games footer actions are localized text
+    // fields rather than button glyph tags; make their text clickable too.
+    if (raw == "$MENU_CONFIRMATION_YES")
+      key = 6;
+    else if (raw == "$MENU_CONFIRMATION_NO")
+      key = 7;
+    else if (game_ui::Current() != game_ui::Screen::kSaves &&
+             (raw == "$FE_Button_DeleteText" || raw == "$FE_Button_Delete"))
+      key = 8;
+    // The game's own delete question draws its two choices as plain large
+    // Yes/No labels instead of the shared confirmation strings. Clicking one
+    // wraps the highlighted choice onto it and then accepts, like the keys.
+    else if (popup && large && (raw == "Yes" || localized == "Yes")) {
+      key = kPopupChoiceYes;
+      delete_popup_ = true;
+      delete_yes_text_ = text;
+    } else if (popup && large && (raw == "No" || localized == "No")) {
+      key = kPopupChoiceNo;
+      delete_popup_ = true;
+      delete_no_text_ = text;
+    }
     if (!key) {
       // A prompt's label ("Back", "Select") is its own text beside the button.
       if (hit.width < .3f && hit.height < .1f)
@@ -388,6 +547,8 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
   }
   void RecordButton(float x, float y, float width, float height, int key) {
     if (!active() || !key || !(canvas_width_ > 0 && canvas_height_ > 0))
+      return;
+    if (handler_.load(std::memory_order_relaxed) == kPopupInput && !popup_targets_)
       return;
     // The bus stop map's "Navigate" shows the whole D-pad, not one direction.
     if (drawing_ == "$FE_Dpad")
@@ -436,6 +597,11 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
       case K::kBack:
       case K::kEscape:
         key = 7;
+        break;
+      case K::kDelete:
+        if (delete_available_.load(std::memory_order_relaxed) &&
+            handler_.load(std::memory_order_relaxed) == kFrontEndInput)
+          key = 8;
         break;
       default:
         break;
@@ -669,7 +835,7 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     // so do the movie browser's movies.
     if (game_ui::Current() != game_ui::Screen::kSaves &&
         (LoadGuestU32(base, 0x82D08C98) <= 6 || movie_playing_)) {
-      const bool title = address == 0x8239F330;
+      const bool title = address == kTitleInput;
       uint16_t button = 0;
       if (key == 1 || (title && (key == 6 || key == 7)))
         button = rex::input::X_INPUT_GAMEPAD_START;
@@ -1160,6 +1326,15 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     if (pressed_.key != -1)
       return;
     const auto hit = HitAt(x, y);
+    if (hit.key == kPopupChoiceYes || hit.key == kPopupChoiceNo) {
+      if (hover_choice_ != hit.key) {
+        hover_choice_ = hit.key;
+        hover_pending_ = true;
+      }
+    } else {
+      hover_choice_ = 0;
+      hover_pending_ = false;
+    }
     if (hit.row >= 0) {
       if (!commands_.empty() && commands_.back().key == 0)
         commands_.back() = {hit.row, 0, generation_};
@@ -1184,9 +1359,9 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     if (!cancel && pressed_generation_ == generation_ && hit.identity == pressed_.identity &&
         hit.row == pressed_.row && hit.key == pressed_.key && (hit.key || hit.pick != Pick::kNone))
       commands_.push_back({hit.row, hit.key, generation_, hit.pick, hit.index});
-    else if (!cancel && title_ && source_ == 2 && pressed_generation_ == generation_ &&
-             !pressed_.key && pressed_.row < 0 && pressed_.pick == Pick::kNone && !hit.key &&
-             hit.row < 0)
+    else if (!cancel && title_ && (source_ == 1 || source_ == 2) &&
+             pressed_generation_ == generation_ && !pressed_.key && pressed_.row < 0 &&
+             pressed_.pick == Pick::kNone && !hit.key && hit.row < 0)
       commands_.push_back({-1, 1, generation_});
     pressed_.key = -1;
   }
@@ -1195,8 +1370,19 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
   rex::ui::Window* window_;
   simpsons::GameMenuApt apt_;
   rex::input::InputSystem* input_;
-  std::atomic<bool> alive_{true}, active_{false}, title_{false};
+  std::atomic<bool> alive_{true}, active_{false}, title_{false}, save_prompts_{false};
+  std::atomic<bool> delete_available_{false};
+  std::atomic<uint32_t> handler_{0};
+  bool popup_targets_ = false;
   bool probe_ = false;
+  // The delete question starts on No. Its Yes/No choice toggles with up/down;
+  // the native highlight colour keeps this state in sync with every input.
+  bool delete_popup_ = false, delete_yes_ = false;
+  uint32_t delete_no_text_ = 0, delete_yes_text_ = 0, delete_unselected_color_ = 0;
+  int hover_choice_ = 0;
+  bool hover_pending_ = false;
+  int pending_confirm_ = 0;
+  uint64_t pending_generation_ = 0, pending_frame_ = 0, frame_ = 0;
   std::atomic<int> source_{0};
   std::vector<Screen> screens_;
   uint32_t screen_ = 0;
@@ -1285,6 +1471,12 @@ void GameMenuPointerInputSource(int source) {
 }
 bool GameMenuPointerUsesKeyboard() {
   return g_pointer && g_pointer->keyboard();
+}
+bool GameMenuPointerTitleScreen() {
+  return g_pointer && g_pointer->title_screen();
+}
+bool GameMenuPointerSavePrompts() {
+  return g_pointer && g_pointer->save_prompts();
 }
 bool GameMenuPointerUsesTouch() {
   return g_pointer && g_pointer->touch();

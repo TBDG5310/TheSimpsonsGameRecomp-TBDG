@@ -42,6 +42,7 @@ class MnkInputDriver final : public InputDriver,
   void OnWindowAvailable(rex::ui::Window* window) override;
   std::vector<InputDevice> GetDevices() override;
   void SetMenuPointerActive(bool active);
+  void SetSuppressedButtons(uint16_t buttons);
 
   // Direct mouse camera: mouse movement in counts since the last call,
   // independent of GetState polling. Null outputs discard the movement.
@@ -118,6 +119,7 @@ class MnkInputDriver final : public InputDriver,
   std::atomic<bool> capture_requested_{false};
   std::atomic<bool> mouse_captured_{false};
   std::atomic<bool> menu_pointer_active_{false};
+  std::atomic<uint16_t> suppressed_buttons_{0};
   std::atomic<bool> has_focus_{true};
 
   // Keystroke queue
