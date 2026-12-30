@@ -41,6 +41,7 @@
 #include "debug_menu.h"
 #include "game_ui.h"
 #include "modkit_input.h"
+#include "pause_menu.h"
 #include "players.h"
 #include "native_ragdoll_preview.h"
 #include "photo_mode.h"
@@ -117,6 +118,8 @@ constexpr uint32_t kDirectorFov = 36;  // radians
 constexpr uint32_t kDirectorFlags1 = 44;
 constexpr uint32_t kDirectorFlags2 = 48;
 constexpr uint32_t kSimEnabled = 0x82CED760;
+constexpr uint32_t kFrontEndState = 0x82D08C98;
+constexpr uint32_t kPausedState = 0x82D572DC;
 constexpr uint32_t kPhotoPauseBit = 0x80000000;
 
 constexpr uint16_t kPadUp = 0x0001;
@@ -174,6 +177,17 @@ std::atomic<int64_t> g_last_camera_tick_ns{0};
 
 rex::input::InputSystem* g_input = nullptr;
 bool g_raw_override = false;
+
+bool KeyboardMovementActive(const uint8_t* base) {
+  if (!base || !g_input || !game_ui::LevelRunning(LoadGuestU32(base, kFrontEndState)) ||
+      LoadGuestU32(base, kPausedState) == 1 || PauseMenuShowing() || game_ui::IsOpen() ||
+      g_input->IsMenuPointerActive() || rex::ui::IsOverlayInputActive() || CutscenePlaying() ||
+      FreecamActive() || PhotoModeActive() || FreecamWorldFrozen() || g_applied.load() ||
+      g_frozen.load()) {
+    return false;
+  }
+  return true;
+}
 
 void UpdateRawLookOverride() {
   // The free camera itself holds one overlay input reference to keep game
@@ -761,6 +775,8 @@ REX_FUNC(sub_82B766A8) {
   modkit_input::Observation observation(ctx, base);
   const uint32_t user = ctx.r3.u32;
   const uint32_t state = ctx.r4.u32;
+  if (g_input)
+    g_input->SetMovementShapingActive(KeyboardMovementActive(base));
   __imp__sub_82B766A8(ctx, base);
   uint16_t injected = 0;
   if (ctx.r3.u32 != 0 && state && game_ui::InjectedButtons(user, &injected)) {

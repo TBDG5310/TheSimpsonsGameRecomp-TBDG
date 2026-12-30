@@ -815,6 +815,7 @@ class GameMenu final : public rex::ui::WindowInputListener {
         break;
       case Page::kControls:
         Toggle("Keyboard and mouse", "mnk_mode", Apply::kInput);
+        Toggle("Smooth keyboard movement", "mnk_movement_smoothing", Apply::kInput);
         Slider("Mouse sensitivity", "mnk_sensitivity", .05f, 5, .05f, Apply::kInput);
         Toggle("Invert mouse Y", "mnk_invert_y", Apply::kInput);
         Toggle("Direct mouse camera", "mnk_direct_mouse_camera", Apply::kInput);

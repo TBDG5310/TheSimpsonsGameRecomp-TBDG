@@ -42,6 +42,7 @@ class MnkInputDriver final : public InputDriver,
   void OnWindowAvailable(rex::ui::Window* window) override;
   std::vector<InputDevice> GetDevices() override;
   void SetMenuPointerActive(bool active);
+  void SetMovementShapingActive(bool active);
   void SetSuppressedButtons(uint16_t buttons);
 
   // Direct mouse camera: mouse movement in counts since the last call,
@@ -109,6 +110,13 @@ class MnkInputDriver final : public InputDriver,
   double prev_velocity_y_ = 0.0;
   int32_t stick_rx_ = 0;
   int32_t stick_ry_ = 0;
+  // Gameplay-gated keyboard movement shaping. The raw key vector is still
+  // summed per axis (and halved by walk); while active, its normalized
+  // diagonal is unit-circle bounded and its angle slews toward the target.
+  bool movement_shaping_active_ = false;
+  bool movement_slew_initialized_ = false;
+  double movement_angle_ = 0.0;
+  std::chrono::steady_clock::time_point movement_slew_time_{};
   // Direct mouse camera movement, accumulated on the UI thread while
   // captured and consumed on the game thread.
   int64_t raw_mouse_dx_ = 0;

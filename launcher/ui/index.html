@@ -820,6 +820,10 @@
           <label class="switch"><input type="checkbox" id="s-mnk_mode"> Play with keyboard &amp; mouse</label>
           <div class="hint">The game takes the mouse while its window is active (Alt+Tab lets go),
             and a controller keeps working alongside. In the game, F1 shows these controls.</div>
+          <label class="switch" style="margin-top:12px"><input type="checkbox" id="s-mnk_movement_smoothing"> Smooth keyboard movement</label>
+          <div class="hint">Turns keyboard movement smoothly through corners instead of snapping
+            between straight and diagonal directions. Helps keep momentum in jumps and turns;
+            controller and menus are unaffected.</div>
         </div>
         <div class="field">
           <label>Mouse sensitivity: <span id="senslabel">1.0</span></label>
@@ -2255,6 +2259,7 @@ async function loadSettings(){
     }
   }
   $("#s-mnk_mode").checked = v.mnk_mode;
+  $("#s-mnk_movement_smoothing").checked = !!v.mnk_movement_smoothing;
   $("#s-mnk_sensitivity").value = v.mnk_sensitivity;
   $("#senslabel").textContent = Number(v.mnk_sensitivity).toFixed(1);
   const deadzone = $("#s-camera_deadzone");
@@ -2329,6 +2334,7 @@ function settingsValues(){
     frame_rate: Number($("#s-frame_rate").value),
     menu_frame_rate: Number($("#s-menu_frame_rate").value),
     mnk_mode: $("#s-mnk_mode").checked,
+    mnk_movement_smoothing: $("#s-mnk_movement_smoothing").checked,
     mnk_sensitivity: Number($("#s-mnk_sensitivity").value),
     camera_deadzone: Number($("#s-camera_deadzone").value),
     mnk_invert_y: $("#s-mnk_invert_y").checked,

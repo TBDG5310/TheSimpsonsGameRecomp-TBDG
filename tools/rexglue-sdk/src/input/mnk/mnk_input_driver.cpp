@@ -44,6 +44,9 @@ REXCVAR_DEFINE_DOUBLE(mnk_stick_deadzone, 0.24, "Input",
 REXCVAR_DEFINE_BOOL(mnk_direct_mouse_camera, false, "Input",
                     "Use raw mouse movement to control the camera directly instead of emulating "
                     "a joystick");
+REXCVAR_DEFINE_BOOL(mnk_movement_smoothing, true, "Input",
+                    "Smooth keyboard movement direction and normalize diagonal keyboard left-stick "
+                    "vectors during gameplay");
 
 // A binding is a key name or several separated by commas ("Space,Enter"). Mouse:
 // LMB, RMB, MMB, Mouse4, Mouse5, WheelUp, WheelDown.
@@ -125,6 +128,10 @@ void MnkInputDriver::OnClosing(rex::ui::UIEvent&) {
     std::lock_guard lock(state_mutex_);
     mouse_dx_ = mouse_dy_ = 0;
     raw_mouse_dx_ = raw_mouse_dy_ = 0;
+    movement_shaping_active_ = false;
+    movement_slew_initialized_ = false;
+    movement_angle_ = 0.0;
+    movement_slew_time_ = {};
   }
   if (attached_window_) {
     if (mouse_captured_) {
@@ -200,6 +207,12 @@ constexpr uint16_t kVirtualKeyWheelDown = 0x0B;
 constexpr std::chrono::milliseconds kWheelPressDuration(70);
 // The shortest a key or mouse button press is reported for.
 constexpr std::chrono::milliseconds kMinPressDuration(50);
+// Keyboard movement turns smoothly through corners. 45 degrees takes about
+// 56 ms, fast enough to feel immediate on the ground while still feeding the
+// game intermediate angles during air control.
+constexpr double kMovementTurnRate = 14.0;  // radians per second
+constexpr double kMaxMovementSlewDt = 0.1;
+constexpr double kTwoPi = 6.28318530717958647692;
 
 X_RESULT MnkInputDriver::GetCapabilities(uint32_t user_index, uint32_t flags,
                                          X_INPUT_CAPABILITIES* out_caps) {
@@ -234,6 +247,12 @@ X_RESULT MnkInputDriver::GetState(uint32_t user_index, X_INPUT_STATE* out_state)
   // Nothing reaches the game while an overlay (settings, console) has the
   // keyboard and mouse.
   if (!is_active() || !has_focus_ || rex::ui::IsOverlayInputActive()) {
+    {
+      std::lock_guard lock(state_mutex_);
+      movement_slew_initialized_ = false;
+      movement_angle_ = 0.0;
+      movement_slew_time_ = {};
+    }
     if (out_state) {
       std::memset(out_state, 0, sizeof(*out_state));
       out_state->packet_number = packet_number_;
@@ -287,19 +306,50 @@ X_RESULT MnkInputDriver::GetState(uint32_t user_index, X_INPUT_STATE* out_state)
   uint8_t lt = IsBindPressed(key_down, REXCVAR_GET(keybind_left_trigger)) ? 0xFF : 0;
   uint8_t rt = IsBindPressed(key_down, REXCVAR_GET(keybind_right_trigger)) ? 0xFF : 0;
 
-  int32_t lx = 0;
-  int32_t ly = 0;
-  if (IsBindPressed(key_down, REXCVAR_GET(keybind_lstick_left)))
-    lx -= INT16_MAX;
-  if (IsBindPressed(key_down, REXCVAR_GET(keybind_lstick_right)))
-    lx += INT16_MAX;
-  if (IsBindPressed(key_down, REXCVAR_GET(keybind_lstick_up)))
-    ly += INT16_MAX;
-  if (IsBindPressed(key_down, REXCVAR_GET(keybind_lstick_down)))
-    ly -= INT16_MAX;
-  if (IsBindPressed(key_down, REXCVAR_GET(keybind_walk))) {
-    lx /= 2;
-    ly /= 2;
+  const bool left = IsBindPressed(key_down, REXCVAR_GET(keybind_lstick_left));
+  const bool right = IsBindPressed(key_down, REXCVAR_GET(keybind_lstick_right));
+  const bool up = IsBindPressed(key_down, REXCVAR_GET(keybind_lstick_up));
+  const bool down = IsBindPressed(key_down, REXCVAR_GET(keybind_lstick_down));
+  const bool walk = IsBindPressed(key_down, REXCVAR_GET(keybind_walk));
+  int32_t lx = (right ? INT16_MAX : 0) - (left ? INT16_MAX : 0);
+  int32_t ly = (up ? INT16_MAX : 0) - (down ? INT16_MAX : 0);
+  if (!movement_shaping_active_) {
+    // Menus, overlays, cutscenes, freecam and game_ui screens keep the
+    // original raw key values and never see slew state.
+    if (walk) {
+      lx /= 2;
+      ly /= 2;
+    }
+    movement_slew_initialized_ = false;
+    movement_angle_ = 0.0;
+    movement_slew_time_ = {};
+  } else if (lx == 0 && ly == 0) {
+    movement_slew_initialized_ = false;
+    movement_angle_ = 0.0;
+    movement_slew_time_ = {};
+  } else {
+    const double magnitude = walk ? double(INT16_MAX) / 2.0 : double(INT16_MAX);
+    const double target_angle = std::atan2(double(ly), double(lx));
+    const bool cancelled = (left && right) || (up && down);
+    if (!REXCVAR_GET(mnk_movement_smoothing) || !movement_slew_initialized_ || cancelled) {
+      movement_angle_ = target_angle;
+      movement_slew_initialized_ = true;
+      movement_slew_time_ = now;
+    } else {
+      double dt = std::chrono::duration<double>(now - movement_slew_time_).count();
+      if (dt > 0.0) {
+        dt = std::min(dt, kMaxMovementSlewDt);
+        movement_slew_time_ = now;
+        const double delta = std::remainder(target_angle - movement_angle_, kTwoPi);
+        const double step = kMovementTurnRate * dt;
+        if (std::abs(delta) <= step)
+          movement_angle_ = target_angle;
+        else
+          movement_angle_ += std::copysign(step, delta);
+      }
+    }
+    lx = static_cast<int32_t>(std::cos(movement_angle_) * magnitude);
+    ly = static_cast<int32_t>(std::sin(movement_angle_) * magnitude);
   }
 
   // The right stick follows the mouse velocity: camera turn speed rises with
@@ -504,8 +554,21 @@ void MnkInputDriver::SetMenuPointerActive(bool active) {
     stick_rx_ = stick_ry_ = 0;
     prev_velocity_x_ = prev_velocity_y_ = 0;
     stick_update_time_ = {};
+    movement_slew_initialized_ = false;
+    movement_angle_ = 0.0;
+    movement_slew_time_ = {};
   }
   UpdateMouseCapture();
+}
+
+void MnkInputDriver::SetMovementShapingActive(bool active) {
+  std::lock_guard lock(state_mutex_);
+  if (movement_shaping_active_ == active)
+    return;
+  movement_shaping_active_ = active;
+  movement_slew_initialized_ = false;
+  movement_angle_ = 0.0;
+  movement_slew_time_ = {};
 }
 
 void MnkInputDriver::UpdateMouseCapture() {
@@ -718,6 +781,10 @@ void MnkInputDriver::OnLostFocus(rex::ui::UISetupEvent&) {
   mouse_dy_ = 0;
   raw_mouse_dx_ = 0;
   raw_mouse_dy_ = 0;
+  movement_shaping_active_ = false;
+  movement_slew_initialized_ = false;
+  movement_angle_ = 0.0;
+  movement_slew_time_ = {};
   if (mouse_captured_ && attached_window_) {
     mouse_captured_ = false;
     attached_window_->SetCursorVisibility(rex::ui::Window::CursorVisibility::kVisible);

@@ -64,6 +64,9 @@ class InputSystem : public system::IInputSystem {
   // A native menu needs a cursor while retaining keyboard/controller input.
   void SetMenuPointerActive(bool active);
   bool IsMenuPointerActive() const;
+  // Gameplay movement shaping for keyboard left-stick input (normalization
+  // and smoothing). Inactive in menus, UI screens, overlays and freecam.
+  void SetMovementShapingActive(bool active);
   // MnK-generated controller buttons hidden while a native menu handles the
   // action itself (physical controllers are unaffected).
   void SetMnkButtonSuppression(uint16_t buttons);

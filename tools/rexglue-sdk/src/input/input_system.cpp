@@ -643,6 +643,12 @@ bool InputSystem::IsMenuPointerActive() const {
   return menu_pointer_active_.load();
 }
 
+void InputSystem::SetMovementShapingActive(bool active) {
+  for (const auto& driver : drivers_)
+    if (auto* keyboard = dynamic_cast<mnk::MnkInputDriver*>(driver.get()))
+      keyboard->SetMovementShapingActive(active);
+}
+
 void InputSystem::SetMnkButtonSuppression(uint16_t buttons) {
   for (const auto& driver : drivers_)
     if (auto* keyboard = dynamic_cast<mnk::MnkInputDriver*>(driver.get()))

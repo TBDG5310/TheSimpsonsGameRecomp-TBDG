@@ -413,6 +413,7 @@ SETTINGS_SCHEMA = {
     # input
     "camera_deadzone": ("int", -1, False),
     "mnk_mode": ("bool", False, True),
+    "mnk_movement_smoothing": ("bool", True, False),
     "mnk_sensitivity": ("float", 1.0, False),
     "mnk_invert_y": ("bool", False, False),
     "mnk_direct_mouse_camera": ("bool", False, False),

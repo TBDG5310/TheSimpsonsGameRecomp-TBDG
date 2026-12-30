@@ -802,6 +802,10 @@
           <label class="switch"><input type="checkbox" id="s-mnk_mode"> Jugar con teclado y mouse</label>
           <div class="hint">El juego captura el mouse mientras su ventana está activa (Alt+Tab lo libera),
             y un control sigue funcionando en paralelo. En el juego, F1 muestra estos controles.</div>
+          <label class="switch" style="margin-top:12px"><input type="checkbox" id="s-mnk_movement_smoothing"> Movimiento suave con teclado</label>
+          <div class="hint">Suaviza el giro del movimiento con teclado en lugar de saltar entre
+            direcciones rectas y diagonales. Ayuda a conservar el impulso en saltos y giros;
+            no afecta al control ni a los menús.</div>
         </div>
         <div class="field">
           <label>Sensibilidad del mouse: <span id="senslabel">1.0</span></label>
@@ -2212,6 +2216,7 @@ async function loadSettings(){
     }
   }
   $("#s-mnk_mode").checked = v.mnk_mode;
+  $("#s-mnk_movement_smoothing").checked = !!v.mnk_movement_smoothing;
   $("#s-mnk_sensitivity").value = v.mnk_sensitivity;
   $("#senslabel").textContent = Number(v.mnk_sensitivity).toFixed(1);
   const deadzone = $("#s-camera_deadzone");
@@ -2286,6 +2291,7 @@ function settingsValues(){
     frame_rate: Number($("#s-frame_rate").value),
     menu_frame_rate: Number($("#s-menu_frame_rate").value),
     mnk_mode: $("#s-mnk_mode").checked,
+    mnk_movement_smoothing: $("#s-mnk_movement_smoothing").checked,
     mnk_sensitivity: Number($("#s-mnk_sensitivity").value),
     camera_deadzone: Number($("#s-camera_deadzone").value),
     mnk_invert_y: $("#s-mnk_invert_y").checked,

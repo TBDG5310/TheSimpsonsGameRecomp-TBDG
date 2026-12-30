@@ -481,6 +481,12 @@ down during jumps and falls once you stop moving the mouse; turn it off to disab
 camera movement so the camera stays exactly where you aim it. In `simpsons.toml` these are
 `mnk_direct_mouse_camera` (`false` by default) and `mnk_camera_autofollow` (`true` by default).
 
+**Smooth keyboard movement** (`mnk_movement_smoothing`, on by default) keeps keyboard movement on
+the same circular range as a physical left stick, normalizing diagonal input and easing direction
+changes through intermediate angles instead of snapping between them. It applies only during
+gameplay; controllers, menus, overlays, cutscenes and the free camera are unaffected. Turn it off
+for the original unsmoothed movement.
+
 Every control can be changed in the launcher's **Keyboard & mouse** section, where an action can
 have several keys, mouse buttons included, and the wheel and side buttons can be bound. The camera
 can also be put on keys (Look up, down, left and right), on top of the mouse. The keys that open
