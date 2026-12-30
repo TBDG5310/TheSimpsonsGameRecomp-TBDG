@@ -34,6 +34,10 @@ REX_EXTERN(__imp__sub_8295B510);
 REX_EXTERN(__imp__sub_8295C9C0);
 REX_EXTERN(sub_8295B510);
 REX_EXTERN(sub_8295C9C0);
+REX_EXTERN(__imp__sub_8295DC38);
+REX_EXTERN(sub_8295DC38);
+REX_EXTERN(__imp__sub_8295C108);
+REX_EXTERN(sub_8295C108);
 REX_EXTERN(__imp__sub_82960870);
 REX_EXTERN(sub_82960870);
 REX_EXTERN(sub_82A2A480);
@@ -46,6 +50,10 @@ namespace {
 constexpr uint32_t kFrontEndState = 0x82D08C98;
 constexpr uint32_t kMenuPaused = 0x82D572DC;
 constexpr uint32_t kRotationMetadata = 0x82D572BC;
+// The camera manager's manual-look follow pause compares now - camera+324
+// against this tuning value (2000 ticks); vertical suppression with
+// mnk_camera_autofollow on must expire on the same schedule.
+constexpr uint32_t kFollowPauseThreshold = 0x82CF8EE0;
 constexpr double kDegreesPerCount = 0.15;
 constexpr double kPi = 3.14159265358979323846;
 constexpr uint32_t kActorPort = 2032;
@@ -60,6 +68,16 @@ constexpr auto kRawLookHold = std::chrono::milliseconds(100);
 rex::input::InputSystem* g_input = nullptr;
 bool g_raw_look_held = false;
 std::chrono::steady_clock::time_point g_last_raw_look{};
+
+// sub_8295DC38 applies the free-roam vertical pitch spring in its normal
+// path: pull the camera down while the target is airborne/falling, and ease
+// pitch back to the base angle after manual pitch input. Its early
+// flags & 0x08 path is a gameplay camera override and is left untouched.
+// While our pitch suppression is active, restore the pitch around DC38 and
+// hand the same unmodified pitch to C108's boom-collision check.
+thread_local bool g_camera_pitch_guard = false;
+thread_local uint32_t g_camera_pitch_guard_camera = 0;
+thread_local uint32_t g_camera_pitch_guard_value = 0;
 
 bool MnkCameraLookActive() {
   return REXCVAR_QUERY(bool, mnk_mode);
@@ -107,6 +125,37 @@ bool RawLookSuppressed(const uint8_t* base) {
   }
   return g_raw_look_held &&
          std::chrono::steady_clock::now() - g_last_raw_look < kRawLookHold;
+}
+
+bool RecentManualLook(const uint8_t* base, uint32_t camera) {
+  const uint32_t now = simpsons::LoadGuestU32(base, kRotationMetadata);
+  const uint32_t last = simpsons::LoadGuestU32(base, camera + 324);
+  const uint32_t pause = simpsons::LoadGuestU32(base, kFollowPauseThreshold);
+  return now - last < pause;
+}
+
+bool CameraPitchSuppressed(const uint8_t* base, uint32_t camera) {
+  if (!camera || !g_input || !MnkCameraLookActive() || !g_input->CanRawLook()) {
+    return false;
+  }
+  bool active = RawLookSuppressed(base);
+  if (!active && REXCVAR_QUERY(bool, mnk_camera_autofollow) &&
+      !FreecamActive() && GameplayRawLookAllowed(base)) {
+    // With auto-follow on, keep vertical auto-level/fall pull suppressed for
+    // the same pause window the game applies to horizontal auto-follow.
+    active = RecentManualLook(base, camera);
+  }
+  if (!active) {
+    return false;
+  }
+  // camera+162 is the alternate/override camera flag; C9C0 already leaves
+  // raw look off while it is set, so leave the native pitch path alone too.
+  if (simpsons::LoadGuestU8(base, camera + 162) != 0) {
+    return false;
+  }
+  // Bit 0x08 selects DC38's dedicated gameplay-override path (fixed/scripted
+  // camera behavior), whose pitch must not be suppressed.
+  return (simpsons::LoadGuestU32(base, camera + 376) & 0x08u) == 0;
 }
 
 // Both camera handlers ask the actor's input port for its controller slot and
@@ -289,6 +338,44 @@ REX_FUNC(sub_82960870) {
   const FrameInputCutoff cutoff(base, camera, 0x82CF8F80);
   __imp__sub_82960870(ctx, base);
   InjectRawLook(ctx, base, camera, true);
+}
+
+// DC38 owns the free-roam vertical pitch pull/auto-level. Snapshot pitch
+// around it while raw look is taking over so only the vertical spring is
+// skipped; yaw, boom collision and override flags keep running natively.
+REX_FUNC(sub_8295DC38) {
+  const uint32_t camera = ctx.r3.u32;
+  const bool suppress = CameraPitchSuppressed(base, camera);
+  const uint32_t saved_pitch =
+      suppress ? simpsons::LoadGuestU32(base, camera + 292) : 0;
+  const bool previous_guard = g_camera_pitch_guard;
+  const uint32_t previous_camera = g_camera_pitch_guard_camera;
+  const uint32_t previous_value = g_camera_pitch_guard_value;
+  g_camera_pitch_guard = suppress;
+  g_camera_pitch_guard_camera = suppress ? camera : 0;
+  g_camera_pitch_guard_value = saved_pitch;
+  __imp__sub_8295DC38(ctx, base);
+  if (suppress) {
+    simpsons::StoreGuestU32(base, camera + 292, saved_pitch);
+  }
+  g_camera_pitch_guard = previous_guard;
+  g_camera_pitch_guard_camera = previous_camera;
+  g_camera_pitch_guard_value = previous_value;
+}
+
+// DC38 calls C108 with its candidate orbit orientation to settle boom
+// distance against collisions. Keep that check on the unmodified pitch too.
+REX_FUNC(sub_8295C108) {
+  const uint32_t camera = ctx.r3.u32;
+  const uint32_t orbit = ctx.r4.u32;
+  const bool swap = g_camera_pitch_guard && orbit &&
+                    camera == g_camera_pitch_guard_camera &&
+                    simpsons::LoadGuestU32(base, orbit + 4) !=
+                        g_camera_pitch_guard_value;
+  if (swap) {
+    simpsons::StoreGuestU32(base, orbit + 4, g_camera_pitch_guard_value);
+  }
+  __imp__sub_8295C108(ctx, base);
 }
 
 // B510 turns the frame's angle change into an angular-velocity follow-through
