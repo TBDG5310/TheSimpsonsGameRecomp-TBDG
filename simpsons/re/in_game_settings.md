@@ -42,6 +42,12 @@ unknown settings and unrelated TOML tables, then replaces the file atomically. R
 finishes before disk access so the audio callback can continue reading live mute state.
 The launcher saves a delta too and refreshes when it regains focus or the game exits.
 
+Keyboard and mouse settings include Direct mouse camera (`mnk_direct_mouse_camera`, off by
+default) and Camera auto-follow (`mnk_camera_autofollow`, on by default, active only with direct
+camera on). Standard MnK mode keeps the game's virtual right-stick camera path; with direct
+camera on, raw mouse movement drives the camera and auto-follow controls whether the game's
+automatic follow resumes after mouse movement stops.
+
 The SDK routes physical inputs to logical player slots rather than combining their button states.
 Assigning an input owned by the other player swaps their assignments. Captured and held inputs
 are suppressed until released. Rumble and keystroke events follow the assigned input; any-user

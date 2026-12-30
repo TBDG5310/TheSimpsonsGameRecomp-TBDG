@@ -466,6 +466,15 @@ Press F1 for the list of bindings. The default layout:
 | To-do list | Tab |
 | Pause | Esc |
 
+By default, the mouse moves the camera by emulating the right analog stick, including stick
+acceleration and deadzone. Turning on **Direct mouse camera** in the launcher's **Keyboard & mouse**
+section or under **Options → Recomp settings → Keyboard and mouse** bypasses stick emulation and
+maps raw mouse movement 1:1 to the camera. When **Direct mouse camera** is on, **Camera auto-follow**
+controls whether the game still swings the camera behind your character and tilts pitch up or
+down during jumps and falls once you stop moving the mouse; turn it off to disable automatic
+camera movement so the camera stays exactly where you aim it. In `simpsons.toml` these are
+`mnk_direct_mouse_camera` (`false` by default) and `mnk_camera_autofollow` (`true` by default).
+
 Every control can be changed in the launcher's **Keyboard & mouse** section, where an action can
 have several keys, mouse buttons included, and the wheel and side buttons can be bound. The camera
 can also be put on keys (Look up, down, left and right), on top of the mouse. The keys that open

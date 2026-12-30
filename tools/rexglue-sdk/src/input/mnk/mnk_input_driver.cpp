@@ -41,10 +41,9 @@ REXCVAR_DEFINE_DOUBLE(mnk_stick_deadzone, 0.24, "Input",
                       "Right stick deflection the slowest mouse movement maps to, so it gets past "
                       "the game's own stick dead zone")
     .range(0.0, 0.9);
-REXCVAR_DEFINE_BOOL(mnk_raw_camera, true, "Input",
-                    "Direct raw mouse camera rotation instead of right stick emulation; false "
-                    "restores the legacy virtual stick for A/B comparison")
-    .debug_only();
+REXCVAR_DEFINE_BOOL(mnk_direct_mouse_camera, false, "Input",
+                    "Use raw mouse movement to control the camera directly instead of emulating "
+                    "a joystick");
 
 // A binding is a key name or several separated by commas ("Space,Enter"). Mouse:
 // LMB, RMB, MMB, Mouse4, Mouse5, WheelUp, WheelDown.
@@ -152,12 +151,12 @@ bool MnkInputDriver::IsEnabled() const {
   return REXCVAR_GET(mnk_mode);
 }
 
-bool MnkInputDriver::RawCameraEnabled() const {
-  return IsEnabled() && REXCVAR_GET(mnk_raw_camera);
+bool MnkInputDriver::DirectMouseCameraEnabled() const {
+  return IsEnabled() && REXCVAR_GET(mnk_direct_mouse_camera);
 }
 
 bool MnkInputDriver::CanRawLook() const {
-  if (!RawCameraEnabled() || !has_focus_ || !is_active() || menu_pointer_active_ ||
+  if (!DirectMouseCameraEnabled() || !has_focus_ || !is_active() || menu_pointer_active_ ||
       !attached_window_ || !attached_window_->IsMouseCaptureAllowed()) {
     return false;
   }
@@ -307,10 +306,10 @@ X_RESULT MnkInputDriver::GetState(uint32_t user_index, X_INPUT_STATE* out_state)
   // how fast the mouse moves. Recomputed at most every few milliseconds so
   // several polls in one frame get the same value instead of the first one
   // taking all the movement, and averaged over two updates against jitter.
-  // With the raw camera channel on, mouse movement never reaches the stick.
+  // With the direct mouse camera on, mouse movement never reaches the stick.
   int32_t rx = 0;
   int32_t ry = 0;
-  if (RawCameraEnabled()) {
+  if (DirectMouseCameraEnabled()) {
     mouse_dx_ = 0;
     mouse_dy_ = 0;
     prev_velocity_x_ = prev_velocity_y_ = 0;
@@ -508,7 +507,7 @@ void MnkInputDriver::UpdateMouseCapture() {
   if (!attached_window_)
     return;
 
-  const bool raw_override = RawCameraEnabled() && raw_look_override_.load();
+  const bool raw_override = DirectMouseCameraEnabled() && raw_look_override_.load();
   bool should_capture = attached_window_->IsMouseCaptureAllowed() && IsEnabled() && has_focus_ &&
                         is_active() && !menu_pointer_active_ &&
                         (!rex::ui::IsOverlayInputActive() || raw_override);
@@ -664,7 +663,7 @@ void MnkInputDriver::OnMouseMove(rex::ui::MouseEvent& e) {
   if (!attached_window_ || !attached_window_->ReportsRelativeMouseMotion()) {
     const int64_t dx = int64_t(x) - prev_mouse_x_;
     const int64_t dy = int64_t(y) - prev_mouse_y_;
-    if (RawCameraEnabled()) {
+    if (DirectMouseCameraEnabled()) {
       if (mouse_captured_ && CanRawLook()) {
         raw_mouse_dx_ += dx;
         raw_mouse_dy_ += dy;
@@ -682,7 +681,7 @@ void MnkInputDriver::OnMouseRelativeMove(rex::ui::MouseEvent& e) {
   if (!IsEnabled() || !has_focus_ || !mouse_captured_)
     return;
   std::lock_guard lock(state_mutex_);
-  if (RawCameraEnabled()) {
+  if (DirectMouseCameraEnabled()) {
     if (CanRawLook()) {
       raw_mouse_dx_ += e.x();
       raw_mouse_dy_ += e.y();

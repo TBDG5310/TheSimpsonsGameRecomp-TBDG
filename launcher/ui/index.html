@@ -234,6 +234,10 @@
   input[type=text]:focus{outline:none; box-shadow:0 0 0 3px var(--yellow)}
   .field .hint{font-weight:500; color:var(--text-faint); font-size:12.5px; margin-top:6px; line-height:1.5}
   .field input[type=range]{width:100%; accent-color:var(--yellow)}
+  .mnk-follow{margin-top:12px}
+  .mnk-follow.disabled{opacity:.55}
+  .mnk-follow.disabled .switch{cursor:not-allowed}
+  .switch input:disabled{cursor:not-allowed}
 
   /* Custom dropdown: native <select> popups are separate OS-level popup
      windows, and that class of popup is known to fail to render (or render
@@ -822,12 +826,16 @@
           <input type="range" id="s-mnk_sensitivity" min="0.2" max="3" step="0.1" value="1">
           <label class="switch" style="margin-top:12px"><input type="checkbox" id="s-mnk_invert_y">
             Invert mouse look up / down</label>
-        </div>
-        <div class="field">
-          <label class="switch"><input type="checkbox" id="s-mnk_camera_autofollow">
-            Camera auto-follow</label>
-          <div class="hint">Automatically centers the camera while moving, just like on controller.
-            Turn off to keep full manual mouse camera control.</div>
+          <label class="switch" style="margin-top:12px"><input type="checkbox" id="s-mnk_direct_mouse_camera">
+            Direct mouse camera</label>
+          <div class="hint">Uses raw mouse movement to control the camera directly instead of emulating a joystick.</div>
+          <div class="mnk-follow" id="mnk_autofollow_box">
+            <label class="switch"><input type="checkbox" id="s-mnk_camera_autofollow">
+              Camera auto-follow</label>
+            <div class="hint">Only applies when Direct mouse camera is on. Automatically centers
+              the camera while moving, just like on controller. Turn off to keep full manual mouse
+              camera control.</div>
+          </div>
         </div>
       </div>
       <table class="ctrltable" id="ctrltable"></table>
@@ -2256,7 +2264,9 @@ async function loadSettings(){
     deadzone.add(new Option(percent + "%", String(percent), false, true));
   if (deadzone.selectedIndex < 0) deadzone.value = "-1";
   $("#s-mnk_invert_y").checked = !!v.mnk_invert_y;
+  $("#s-mnk_direct_mouse_camera").checked = !!v.mnk_direct_mouse_camera;
   $("#s-mnk_camera_autofollow").checked = !!v.mnk_camera_autofollow;
+  updateMnkCameraFields();
   for (const [key] of CONTROLS.concat(OVERLAY_KEYS)) { binds[key] = v[key] ?? ""; bindDefaults[key] = (s.defaults || {})[key] ?? ""; }
   renderControls();
   $("#s-user_language").value = String(v.user_language);
@@ -2322,6 +2332,7 @@ function settingsValues(){
     mnk_sensitivity: Number($("#s-mnk_sensitivity").value),
     camera_deadzone: Number($("#s-camera_deadzone").value),
     mnk_invert_y: $("#s-mnk_invert_y").checked,
+    mnk_direct_mouse_camera: $("#s-mnk_direct_mouse_camera").checked,
     mnk_camera_autofollow: $("#s-mnk_camera_autofollow").checked,
     ...binds,
     user_language: Number($("#s-user_language").value),
@@ -2481,6 +2492,12 @@ $("#s-color_preset").addEventListener("change", () => {
 for (const key of COLOR_KEYS) {
   $(`#s-${key}`).addEventListener("input", () => updateColorFields(false));
 }
+function updateMnkCameraFields(){
+  const direct = $("#s-mnk_direct_mouse_camera").checked;
+  $("#s-mnk_camera_autofollow").disabled = !direct;
+  $("#mnk_autofollow_box").classList.toggle("disabled", !direct);
+}
+$("#s-mnk_direct_mouse_camera").addEventListener("change", updateMnkCameraFields);
 $("#s-mnk_sensitivity").addEventListener("input", e => {
   $("#senslabel").textContent = Number(e.target.value).toFixed(1);
 });

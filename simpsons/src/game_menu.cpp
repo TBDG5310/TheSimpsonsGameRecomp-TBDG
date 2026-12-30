@@ -105,6 +105,7 @@ struct Row {
   float low = 0, high = 0, step = 0;
   std::string mod_page, mod_row, mod_type;
   simpsons::modkit::Json mod_value;
+  bool enabled = true;
   bool operator==(const Row&) const = default;
 };
 
@@ -262,6 +263,8 @@ class GameMenu final : public rex::ui::WindowInputListener {
     if (selection < 0 || size_t(selection) >= shown_.size())
       return true;
     const Row row = shown_[size_t(selection)];
+    if (!row.enabled)
+      return true;
     if (key == 6 && row.action == Action::kNative)
       return false;
     if (key != 2 && key != 3 && key != 6)
@@ -628,8 +631,9 @@ class GameMenu final : public rex::ui::WindowInputListener {
     row.apply = apply;
     rows_.push_back(std::move(row));
   }
-  void Toggle(const char* label, const char* name, Apply apply) {
+  void Toggle(const char* label, const char* name, Apply apply, bool enabled = true) {
     Select(label, name, "false|Off;true|On", apply);
+    rows_.back().enabled = enabled;
   }
   void Slider(const char* label, const char* name, float low, float high, float step, Apply apply) {
     Row row;
@@ -813,6 +817,9 @@ class GameMenu final : public rex::ui::WindowInputListener {
         Toggle("Keyboard and mouse", "mnk_mode", Apply::kInput);
         Slider("Mouse sensitivity", "mnk_sensitivity", .05f, 5, .05f, Apply::kInput);
         Toggle("Invert mouse Y", "mnk_invert_y", Apply::kInput);
+        Toggle("Direct mouse camera", "mnk_direct_mouse_camera", Apply::kInput);
+        Toggle("Camera auto-follow", "mnk_camera_autofollow", Apply::kInput,
+               Value("mnk_direct_mouse_camera") == "true");
         Link("Key bindings", Page::kBindings);
         break;
       case Page::kBindings: {
@@ -899,6 +906,8 @@ class GameMenu final : public rex::ui::WindowInputListener {
     }
     if (row.action == Action::kListen && listening_player_ >= 0)
       return "Press a button on your input...";
+    if (!row.enabled)
+      return row.label + " (Direct off)";
     if (row.name.empty() || row.action == Action::kNative)
       return row.label;
     if (capturing_ == row.name)

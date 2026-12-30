@@ -6,10 +6,10 @@
 // that even a fully held stick is discarded. Scale the cutoff on short
 // frames, leaving the game's turn speeds, limits and 30/60 FPS input intact.
 //
-// In MnK mode the mouse also drives direct camera rotation with its raw delta
-// instead of a virtual right stick. The handlers still run for controllers,
-// buttons and keyboard stick binds; the raw delta is injected afterwards
-// through the game's own pitch clamp and yaw wrap helpers.
+// In MnK mode with Direct mouse camera on, the mouse drives camera rotation
+// with its raw delta instead of a virtual right stick. The handlers still run
+// for controllers, buttons and keyboard stick binds; the raw delta is injected
+// afterwards through the game's own pitch clamp and yaw wrap helpers.
 
 #include "camera_input.h"
 #include "cutscene_skip.h"
@@ -80,7 +80,7 @@ thread_local uint32_t g_camera_pitch_guard_camera = 0;
 thread_local uint32_t g_camera_pitch_guard_value = 0;
 
 bool MnkCameraLookActive() {
-  return REXCVAR_QUERY(bool, mnk_mode);
+  return REXCVAR_QUERY(bool, mnk_mode) && REXCVAR_QUERY(bool, mnk_direct_mouse_camera);
 }
 
 class FrameInputCutoff {
@@ -205,7 +205,7 @@ void InjectRawLook(PPCContext& ctx, uint8_t* base, uint32_t camera, bool alterna
     return;
   }
   if (!MnkCameraLookActive()) {
-    // Controller mode is untouched by the raw camera path.
+    // Controller mode and stick-emulated mouse look are untouched by the direct path.
     g_input->TakeRawMouseDelta(nullptr, nullptr);
     g_raw_look_held = false;
     return;
