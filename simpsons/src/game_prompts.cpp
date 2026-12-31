@@ -166,9 +166,20 @@ uint32_t PlayerAt(const uint8_t* base, uint32_t manager, Point point) {
     return 0;
   if (GameMenuIsVisible())
     return GameMenuPromptPlayer();
-  if (!game_ui::LevelRunning(LoadGuestU32(base, kFrontendState)))
+  const uint32_t front_state = LoadGuestU32(base, kFrontendState);
+  const uint32_t pause_mode = LoadGuestU32(base, kClockPaused);
+  // Front-end menus follow the last active player. Saved Games also uses
+  // front-end state 7 (which otherwise runs New Game play) and shows its
+  // load/delete confirmation popups there in pause mode 2.
+  const bool front_end_menu =
+      !game_ui::LevelRunning(front_state) ||
+      game_ui::Current() == game_ui::Screen::kSaves ||
+      (pause_mode != 1 &&
+       (GameMenuPointerSavePrompts() ||
+        (front_state == 7 && GameMenuPointerActive())));
+  if (front_end_menu)
     return g_input->GetLastActivePlayer();
-  if (LoadGuestU32(base, kClockPaused) == 1)
+  if (pause_mode == 1)
     return g_input->GetMenuPlayer();
   const auto cameras = LoadGuestU32(base, kCameraManager);
   if (!cameras)
@@ -212,10 +223,21 @@ ButtonPrompt CurrentPrompt(uint32_t player, PromptButton button) {
                              : g_input->GetButtonPrompt(player, button);
   const bool touch = GameMenuPointerUsesTouch();
   const bool saves = game_ui::Current() == game_ui::Screen::kSaves;
+  const bool save_prompts = !saves && GameMenuPointerSavePrompts();
+  const auto apply_saved_games_delete = [&](ButtonPrompt prompt) {
+    // The native Saved Games PickSlot page and its confirmation popups show
+    // the local Delete key for X in keyboard/mouse mode. Apply it after every
+    // prompt path (including the early controller/keyboard selection above)
+    // so transition frames can never fall back to the MnK X binding ("LMB").
+    if (!touch && save_prompts && button == PromptButton::kX &&
+        prompt.style == PromptStyle::kKeyboard)
+      prompt.label = "Del";
+    return prompt;
+  };
   if (!(saves ? game_ui::KeyboardPrompts() || GameMenuPointerUsesKeyboard()
               : GameMenuUsesKeyboard() || GameMenuPointerUsesKeyboard()) &&
       !touch)
-    return g_input->GetButtonPrompt(player, button);
+    return apply_saved_games_delete(g_input->GetButtonPrompt(player, button));
   // With touch, every button the screen offers is a chip you tap (the menu
   // pointer records it as a target); directions keep their names.
   const bool tap = button == PromptButton::kA || button == PromptButton::kX ||
@@ -238,10 +260,6 @@ ButtonPrompt CurrentPrompt(uint32_t player, PromptButton button) {
     case PromptButton::kX:
       if (saves && !touch) {
         prompt.label = game_ui::SavesKeyboard() ? "Backspace" : "F2";
-        break;
-      }
-      if (!touch && GameMenuPointerSavePrompts()) {
-        prompt.label = "Del";
         break;
       }
       [[fallthrough]];
@@ -273,7 +291,7 @@ ButtonPrompt CurrentPrompt(uint32_t player, PromptButton button) {
     default:
       break;
   }
-  return prompt;
+  return apply_saved_games_delete(prompt);
 }
 
 bool OriginalPrompt(const ButtonPrompt& prompt) {

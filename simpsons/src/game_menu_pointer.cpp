@@ -137,13 +137,52 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
       window_->RemoveListener(this);
     }
   }
-  void Shown(const uint8_t* base, uint32_t screen) {
+  enum class SaveScreen { kUnknown, kOther, kPickSlot, kPopup };
+  SaveScreen ClassifySaveScreen(PPCContext& ctx, uint8_t* base, uint32_t screen) {
+    if (!screen)
+      return SaveScreen::kUnknown;
+    const auto table = LoadGuestU32(base, screen);
+    if (!table)
+      return SaveScreen::kUnknown;
+    const uint32_t handler = LoadGuestU32(base, table + 100);
+    if (handler == kPopupInput)
+      return SaveScreen::kPopup;
+    if (handler != kFrontEndInput)
+      return SaveScreen::kOther;
+    const auto handle = LoadGuestU32(base, screen + 96);
+    const auto path = handle ? LoadGuestU32(base, handle) : 0;
+    if (!path)
+      return SaveScreen::kUnknown;
+    apt_.Bind(ctx, base, reinterpret_cast<const char*>(GuestToHost(base, path)));
+    const std::string name = apt_.Text("ActiveMenu._name");
+    if (name == "PickSlot")
+      return SaveScreen::kPickSlot;
+    return name.empty() ? SaveScreen::kUnknown : SaveScreen::kOther;
+  }
+  bool FrontEndSaveState(const uint8_t* base) const {
+    const uint32_t front_state = LoadGuestU32(base, 0x82D08C98);
+    const uint32_t pause_mode = LoadGuestU32(base, 0x82D572DC);
+    return (front_state == 6 || front_state == 7) && pause_mode == 2;
+  }
+  void NoteSaveScreen(const uint8_t* base, SaveScreen kind) {
+    if (kind == SaveScreen::kPickSlot || kind == SaveScreen::kPopup) {
+      save_prompts_.store(true, std::memory_order_relaxed);
+      save_hold_ = 2;
+    } else if (kind == SaveScreen::kOther || !FrontEndSaveState(base)) {
+      save_prompts_.store(false, std::memory_order_relaxed);
+      save_hold_ = 0;
+    }
+  }
+  void Shown(PPCContext& ctx, uint8_t* base, uint32_t screen) {
     Closed(screen);
     // Not every screen reports its close. Its memory is reused later, so a
     // screen only counts while it still has the class it was shown with.
     const auto table = LoadGuestU32(base, screen);
     screens_.push_back({screen, table});
     Invalidate();
+    // Classify Saved Games and its popups as soon as the screen is shown so
+    // prompt measurement and drawing in the same frame see the right context.
+    NoteSaveScreen(base, ClassifySaveScreen(ctx, base, screen));
     if (REXCVAR_GET(menu_pointer_log))
       REXLOG_INFO("[menu-pointer] shown {:08X} input {:08X} parent {:08X}", screen,
                   table ? LoadGuestU32(base, table + 100) : 0, LoadGuestU32(base, screen + 32));
@@ -182,10 +221,10 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
   }
   bool active() const { return alive_ && active_; }
   uint32_t screen() const { return screen_; }
-  bool keyboard() const { return active() && source_ == 1; }
+  bool keyboard() const { return alive_ && (active_ || save_prompts_.load()) && source_ == 1; }
   bool touch() const { return active() && source_ == 2; }
   bool title_screen() const { return active() && title_.load(); }
-  bool save_prompts() const { return active() && save_prompts_.load(); }
+  bool save_prompts() const { return alive_ && save_prompts_.load(); }
 
   void Tick(PPCContext& ctx, uint8_t* base) {
     if (!alive_)
@@ -256,10 +295,31 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     // popup is up because PickSlot's footer remains visible behind it and the
     // popup screen can briefly have no movie path while it opens.
     const bool popup = active_ && handler == kPopupInput;
-    const bool pick_slot =
-        active_ && path && handler == kFrontEndInput &&
-        apt_.Text("ActiveMenu._name") == "PickSlot";
-    save_prompts_ = pick_slot || popup;
+    std::string save_name;
+    if (active_ && path && handler == kFrontEndInput)
+      save_name = apt_.Text("ActiveMenu._name");
+    const bool pick_slot = !save_name.empty() && save_name == "PickSlot" && handler == kFrontEndInput;
+    const bool save_screen_known = !save_name.empty();
+    const bool explicit_save = pick_slot || popup;
+    if (explicit_save) {
+      save_prompts_.store(true, std::memory_order_relaxed);
+      save_hold_ = 2;
+    } else if (save_prompts_.load(std::memory_order_relaxed) && FrontEndSaveState(base) &&
+               (screen == 0 ||
+                (active_ && handler == kFrontEndInput &&
+                 (!path || !save_screen_known)))) {
+      // PickSlot and its popup share/recreate screens with a brief gap where
+      // no screen path or deepest active screen is visible. Keep the Del
+      // prompt context alive across those transition frames.
+      if (save_hold_ > 0) {
+        --save_hold_;
+      } else {
+        save_prompts_.store(false, std::memory_order_relaxed);
+      }
+    } else {
+      save_prompts_.store(false, std::memory_order_relaxed);
+      save_hold_ = 0;
+    }
     const bool native_save_screen =
         pick_slot && game_ui::Current() != game_ui::Screen::kSaves;
     delete_available_.store(
@@ -267,7 +327,8 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
         std::memory_order_relaxed);
     if (input_) {
       input_->SetMenuPointerActive(active_);
-      input_->SetMnkButtonSuppression(pick_slot || popup ? rex::input::X_INPUT_GAMEPAD_X : 0);
+      input_->SetMnkButtonSuppression(
+          save_prompts_.load(std::memory_order_relaxed) ? rex::input::X_INPUT_GAMEPAD_X : 0);
     }
     if (!active_ || !path)
       return;
@@ -1455,6 +1516,7 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
   simpsons::GameMenuApt apt_;
   rex::input::InputSystem* input_;
   std::atomic<bool> alive_{true}, active_{false}, title_{false}, save_prompts_{false};
+  int save_hold_ = 0;
   std::atomic<bool> delete_available_{false};
   std::atomic<uint32_t> handler_{0};
   bool popup_targets_ = false;
@@ -1583,5 +1645,5 @@ REX_FUNC(sub_827F2DC8) {
   const auto screen = ctx.r3.u32;
   __imp__sub_827F2DC8(ctx, base);
   if (g_pointer && LoadGuestU32(base, screen + 28) == 1)
-    g_pointer->Shown(base, screen);
+    g_pointer->Shown(ctx, base, screen);
 }

@@ -30,6 +30,7 @@
 
 #include "guest_memory.h"
 #include "game_menu.h"
+#include "game_menu_pointer.h"
 #include "game_ui.h"
 #include "game_thread.h"
 #include "frame_wait.h"
@@ -411,10 +412,19 @@ REX_FUNC(sub_82718710) {
     // A long shader compile can also interrupt physics. Keep the gameplay
     // deadline if the unpaused level still owns a camera and a running clock.
     const bool step_overdue = !last_step || NowNs() - last_step > kMenuAfterNs;
-    g_in_menu = step_overdue && !FreecamWorldFrozen() &&
-                !(game_ui::LevelRunning(LoadGuestU32(base, kFrontendState)) &&
-                  LoadGuestU32(base, kClockPaused) != 1 && LoadGuestU32(base, kCameraManager) &&
-                  LoadGuestU32(base, kClockRunning));
+    // Menus are drawn over a stale level camera and clock, especially Saved
+    // Games (which shares front-end state 7 with New Game). Do not mistake
+    // those screens for a level whose physics step is merely overdue: their
+    // logic must stay on the native 30 fps menu cadence. Otherwise the game's
+    // frame-counted stick repeat runs at the display rate and scrolls twice
+    // as fast.
+    const bool menu_open =
+        GameMenuPointerActive() || GameMenuIsVisible() || game_ui::IsOpen();
+    const bool level_running =
+        !menu_open && game_ui::LevelRunning(LoadGuestU32(base, kFrontendState)) &&
+        LoadGuestU32(base, kClockPaused) != 1 && LoadGuestU32(base, kCameraManager) &&
+        LoadGuestU32(base, kClockRunning);
+    g_in_menu = step_overdue && !FreecamWorldFrozen() && !level_running;
     uint32_t refresh_bits = LoadGuestU32(base, kSchedulerRefreshHz);
     float refresh_hz;
     std::memcpy(&refresh_hz, &refresh_bits, sizeof(refresh_hz));

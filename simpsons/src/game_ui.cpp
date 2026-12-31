@@ -120,6 +120,9 @@ bool g_overlay_input = false;
 float g_hover_x = -1, g_hover_y = -1;
 bool g_touching = false;
 float g_touch_x = 0, g_touch_y = 0, g_touch_start_y = 0, g_touch_moved = 0;
+// Direction last synthesized for each player's menu left stick:
+// 0 = neutral, 1 = up, 2 = down, 3 = left, 4 = right.
+std::array<int, 4> g_menu_stick_dir{};
 
 std::mutex g_notify_mutex;
 std::string g_notify;
@@ -867,6 +870,50 @@ void PressForGame(uint16_t button) {
   std::lock_guard lock(g_press_mutex);
   if (g_presses.size() < 64)
     g_presses.push_back(button);
+}
+
+void FilterMenuStick(uint32_t user, uint16_t* buttons, int16_t* lx, int16_t* ly) {
+  if (user >= g_menu_stick_dir.size() || !buttons || !lx || !ly)
+    return;
+  if (IsOpen() || (!GameMenuPointerActive() && !GameMenuIsVisible())) {
+    g_menu_stick_dir[user] = 0;
+    return;
+  }
+  constexpr int kEngage = 16000, kRelease = 8000;
+  const int x = *lx, y = *ly;
+  const int ax = std::abs(x), ay = std::abs(y);
+  int dir = g_menu_stick_dir[user];
+  const auto held = [&](int d) {
+    if (d == 1)
+      return y > 0 && ay > kRelease;
+    if (d == 2)
+      return y < 0 && ay > kRelease;
+    if (d == 3)
+      return x < 0 && ax > kRelease;
+    if (d == 4)
+      return x > 0 && ax > kRelease;
+    return false;
+  };
+  if (dir && !held(dir))
+    dir = 0;
+  if (!dir) {
+    if (ay >= kEngage && ay >= ax)
+      dir = y > 0 ? 1 : 2;
+    else if (ax >= kEngage)
+      dir = x > 0 ? 4 : 3;
+  }
+  g_menu_stick_dir[user] = dir;
+  // Menu widgets never see the raw left stick; the game's own D-pad repeat
+  // delay and cadence handle the synthesized direction, matching D-pad and
+  // arrow keys without affecting gameplay or custom screens.
+  *lx = 0;
+  *ly = 0;
+  if (!dir)
+    return;
+  constexpr uint16_t kDpad = kUp | kDown | kLeft | kRight;
+  if (!(*buttons & kDpad)) {
+    *buttons |= dir == 1 ? kUp : dir == 2 ? kDown : dir == 3 ? kLeft : kRight;
+  }
 }
 
 bool PressingForGame() {

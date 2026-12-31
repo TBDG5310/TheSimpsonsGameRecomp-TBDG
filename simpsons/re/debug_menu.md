@@ -28,7 +28,9 @@ end's APT render (`sub_827BCAB8`, called only from `sub_827F58D8`). The front en
 that shows when no level runs or `0x82D572DC` is 1 (menus and pause); otherwise the HUD's does.
 A running level has `0x82D08C98` at 9 after loading a save but 7 after a New Game (until a later
 load). Checking for 9 alone left every screen and shortcut invisible in play after a New Game;
-`game_ui::LevelRunning` accepts both. The screens are drawn once a frame at the end of whichever pass shows. While one is open the
+`game_ui::LevelRunning` accepts both. Saved Games can also show in state 6 or 7; an active
+native front-end screen in state 7 is treated as a menu even though state 7 otherwise runs
+New Game play. The screens are drawn once a frame at the end of whichever pass shows. While one is open the
 HUD's own movies are skipped (`sub_8272BA10`, freecam.cpp) so they don't show through.
 
 Calling the front end's sound objects (`_level0.ui_*.start`) from these screens hung the

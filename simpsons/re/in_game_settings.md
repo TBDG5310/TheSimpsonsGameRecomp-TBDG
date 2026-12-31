@@ -75,7 +75,9 @@ font manager, avoiding both invisible keycaps and references to unloaded front-e
 The resolver's fixed 20-glyph table also covers button glyphs drawn without an observed tag.
 Direct HUD text establishes its owner before both measurement and drawing. The title's literal
 START instruction uses the native Start tag.
-Unrecognized tags and unsupported font callbacks retain the original rendering.
+Unrecognized tags and unsupported font callbacks retain the original rendering. Front-end
+prompts, including Saved Games and its load/delete confirmation popups, use the last active
+player instead of a viewport actor.
 
 Linux live checks cover the original TV screen, root and nested pages, shorter pages, keyboard
 navigation, controller assignment, automatic PlayStation face icons, native keyboard keycaps,

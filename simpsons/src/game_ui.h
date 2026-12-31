@@ -61,6 +61,10 @@ inline bool LevelRunning(uint32_t front_end_state) {
 bool FilterController(uint32_t user, uint16_t buttons, uint8_t left_trigger,
                       uint8_t right_trigger, int16_t lx, int16_t ly, int16_t rx, int16_t ry,
                       uint16_t* game_buttons, bool* keep_sticks);
+// Native menus use their own D-pad repeat delay and cadence. Map left-stick
+// deflection onto D-pad for game-facing menu input, leaving gameplay and
+// custom screens (which read sticks themselves) untouched.
+void FilterMenuStick(uint32_t user, uint16_t* buttons, int16_t* lx, int16_t* ly);
 // The thunk again, for a controller that isn't connected: true, with the
 // buttons, while a press for the game (PressForGame) is made on it.
 bool InjectedButtons(uint32_t user, uint16_t* buttons);

@@ -876,6 +876,16 @@ REX_FUNC(sub_82B766A8) {
     StoreBE16(gamepad, pad.buttons & ~(kPadL3 | kPadR3));
   }
   native_ragdoll::FilterPlayerPreviewInput(base, user, gamepad);
+  uint16_t menu_buttons = LoadBE16(gamepad);
+  int16_t menu_lx = LoadBES16(gamepad + 4), menu_ly = LoadBES16(gamepad + 6);
+  const uint16_t original_buttons = menu_buttons;
+  const int16_t original_lx = menu_lx, original_ly = menu_ly;
+  game_ui::FilterMenuStick(user, &menu_buttons, &menu_lx, &menu_ly);
+  if (menu_buttons != original_buttons || menu_lx != original_lx || menu_ly != original_ly) {
+    StoreBE16(gamepad, menu_buttons);
+    StoreBE16(gamepad + 4, uint16_t(menu_lx));
+    StoreBE16(gamepad + 6, uint16_t(menu_ly));
+  }
 }
 
 // hint_text.cpp: a hint held back until its text is loaded.
