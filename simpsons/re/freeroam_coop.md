@@ -15,7 +15,8 @@ original arguments. Other episodes, time trials and already multiplayer modes
 keep their limits.
 
 `freeroam_coop` defaults to true and requires a restart. It appears as **Two
-players in Springfield** in the launcher and the in-game Players screen. The
+players in Springfield** in the launcher and **Springfield co-op** in the in-game
+Players screen. The
 existing input assignments work for two controllers or keyboard/mouse alongside
 a controller. Player two presses Start to join and can use **Drop Out** in their
 pause menu to return to single player.

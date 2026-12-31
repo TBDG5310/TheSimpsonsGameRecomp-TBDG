@@ -102,6 +102,9 @@ constexpr int kPopupChoiceYes = 32, kPopupChoiceNo = 33;
 constexpr float kStageWidth = 512, kStageHeight = 448;
 // A drag this far across the frame, mostly sideways, turns a carousel.
 constexpr float kSwipe = .06f;
+// Cumulative pointer travel needed before mouse movement takes prompt
+// ownership back from a controller. Ignore desk jitter and focus events.
+constexpr float kMouseSwitchDistance = 5.0f;
 struct MenuRow {
   std::string text, variable;
   int action = 6;
@@ -175,6 +178,7 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     popup_targets_ = false;
     hover_choice_ = 0;
     hover_pending_ = false;
+    hover_recheck_ = false;
   }
   bool active() const { return alive_ && active_; }
   uint32_t screen() const { return screen_; }
@@ -276,6 +280,7 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
       Refresh(base);
       refresh_after_ = Clock::now() + std::chrono::milliseconds(120);
     }
+    ApplyHoverRecheck();
     // Read the delete question's native highlight so any controller stick
     // movement stays in sync with the choices clicked here. The popup opens on
     // No, so Yes starts with the unselected colour.
@@ -608,6 +613,7 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     }
     if (key) {
       source_ = 1;
+      mouse_travel_.store(0, std::memory_order_relaxed);
       std::lock_guard lock(mutex_);
       commands_.push_back({-1, key, generation_});
       e.set_handled(true);
@@ -617,6 +623,10 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     if (!Accept() || e.is_handled())
       return;
     source_ = 1;
+    mouse_travel_.store(0, std::memory_order_relaxed);
+    has_mouse_ = true;
+    last_mouse_x_ = float(e.x());
+    last_mouse_y_ = float(e.y());
     if (e.button() == rex::ui::MouseEvent::Button::kRight) {
       std::lock_guard lock(mutex_);
       commands_.push_back({-1, 7, generation_});
@@ -629,8 +639,29 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
   void OnMouseMove(rex::ui::MouseEvent& e) override {
     if (!Accept() || e.is_handled())
       return;
-    source_ = 1;
-    Move(float(e.x()), float(e.y()));
+    const float x = float(e.x()), y = float(e.y());
+    if (source_.load(std::memory_order_relaxed) == 0) {
+      if (has_mouse_) {
+        const float travel = mouse_travel_.load(std::memory_order_relaxed) +
+                             std::hypot(x - last_mouse_x_, y - last_mouse_y_);
+        if (travel >= kMouseSwitchDistance) {
+          source_ = 1;
+          mouse_travel_.store(0, std::memory_order_relaxed);
+        } else {
+          mouse_travel_.store(travel, std::memory_order_relaxed);
+        }
+      } else {
+        has_mouse_ = true;
+        mouse_travel_.store(0, std::memory_order_relaxed);
+      }
+    } else {
+      source_ = 1;
+      mouse_travel_.store(0, std::memory_order_relaxed);
+      has_mouse_ = true;
+    }
+    last_mouse_x_ = x;
+    last_mouse_y_ = y;
+    Move(x, y);
     e.set_handled(true);
   }
   void OnMouseUp(rex::ui::MouseEvent& e) override {
@@ -643,6 +674,7 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     if (!active() || e.is_handled() || rex::ui::IsOverlayInputActive())
       return;
     source_ = 2;
+    mouse_travel_.store(0, std::memory_order_relaxed);
     using A = rex::ui::TouchEvent::Action;
     if (GameMenuCapturingInput() && e.action() == A::kDown) {
       std::lock_guard lock(mutex_);
@@ -663,7 +695,14 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     if (!Accept() || e.is_handled() || !e.scroll_y())
       return;
     source_ = 1;
+    mouse_travel_.store(0, std::memory_order_relaxed);
+    has_mouse_ = true;
+    last_mouse_x_ = float(e.x());
+    last_mouse_y_ = float(e.y());
     std::lock_guard lock(mutex_);
+    pointer_x_ = float(e.x());
+    pointer_y_ = float(e.y());
+    has_pointer_ = true;
     const auto hit = HitAt(float(e.x()), float(e.y()));
     if (carousel_)
       commands_.push_back({-1, e.scroll_y() > 0 ? 2 : 3, generation_});
@@ -674,6 +713,8 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     e.set_handled(true);
   }
   void OnLostFocus(rex::ui::UISetupEvent&) override {
+    has_mouse_ = false;
+    mouse_travel_.store(0, std::memory_order_relaxed);
     std::lock_guard lock(mutex_);
     pressed_.key = -1;
     commands_.clear();
@@ -778,7 +819,14 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
   }
 
  public:
-  void InputSource(int source) { source_ = source; }
+  void InputSource(int source) {
+    source_ = source;
+    mouse_travel_.store(0, std::memory_order_relaxed);
+  }
+  void RecheckHover() {
+    std::lock_guard lock(mutex_);
+    hover_recheck_ = true;
+  }
   void SaveRow(float x, float y, float width, float height, int row) {
     if (!active() || !(canvas_width_ > 0 && canvas_height_ > 0))
       return;
@@ -860,12 +908,18 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     if (!handler)
       return;
     const PPCContext saved = ctx;
+    const int pointer_source = source_;
     ctx.r1.u64 -= 512;
     StoreGuestU32(base, ctx.r1.u32, saved.r1.u32);
     ctx.r3.u64 = screen_;
     ctx.r4.u64 = input_ ? input_->GetMenuPlayer() : 0;
     ctx.r5.u64 = uint32_t(ScreenKey(key));
+    GameMenuSetPointerAction(true);
     handler(ctx, base);
+    GameMenuSetPointerAction(false);
+    // A pointer-dispatched menu action reports controller activity inside the
+    // Options handler; keep the pointer's own source and controller brand.
+    source_ = pointer_source;
     ctx = saved;
     GameMenuSetKeyboardInput(source_ == 1);
   }
@@ -1290,8 +1344,32 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     }
     return {};
   }
+  void ApplyHoverRecheck() {
+    std::lock_guard lock(mutex_);
+    if (!hover_recheck_ || rows_.empty())
+      return;
+    const auto now = Clock::now();
+    for (const auto& row : rows_) {
+      if (!(row.hit.width > 0 && row.hit.height > 0) ||
+          now - row.hit.seen > std::chrono::milliseconds(500))
+        return;
+    }
+    hover_recheck_ = false;
+    if (!has_pointer_)
+      return;
+    const auto hit = HitAt(pointer_x_, pointer_y_);
+    if (hit.row >= 0 && hit.row < int(rows_.size())) {
+      if (!commands_.empty() && commands_.back().key == 0)
+        commands_.back() = {hit.row, 0, generation_};
+      else
+        commands_.push_back({hit.row, 0, generation_});
+    }
+  }
   void Down(float x, float y, uint32_t id) {
     std::lock_guard lock(mutex_);
+    pointer_x_ = x;
+    pointer_y_ = y;
+    has_pointer_ = true;
     if (pressed_.key != -1)
       return;
     pressed_ = HitAt(x, y);
@@ -1323,6 +1401,9 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
   }
   void Move(float x, float y) {
     std::lock_guard lock(mutex_);
+    pointer_x_ = x;
+    pointer_y_ = y;
+    has_pointer_ = true;
     if (pressed_.key != -1)
       return;
     const auto hit = HitAt(x, y);
@@ -1344,6 +1425,9 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
   }
   void Up(float x, float y, uint32_t id, bool cancel) {
     std::lock_guard lock(mutex_);
+    pointer_x_ = x;
+    pointer_y_ = y;
+    has_pointer_ = true;
     if (pressed_.key == -1 || pressed_id_ != id)
       return;
     // A sideways swipe turns a carousel; swiping left brings in the next item.
@@ -1381,9 +1465,15 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
   uint32_t delete_no_text_ = 0, delete_yes_text_ = 0, delete_unselected_color_ = 0;
   int hover_choice_ = 0;
   bool hover_pending_ = false;
+  bool hover_recheck_ = false;
+  bool has_pointer_ = false;
+  float pointer_x_ = 0, pointer_y_ = 0;
   int pending_confirm_ = 0;
   uint64_t pending_generation_ = 0, pending_frame_ = 0, frame_ = 0;
   std::atomic<int> source_{0};
+  std::atomic<float> mouse_travel_{0};
+  bool has_mouse_ = false;
+  float last_mouse_x_ = 0, last_mouse_y_ = 0;
   std::vector<Screen> screens_;
   uint32_t screen_ = 0;
   float canvas_width_ = 1280, canvas_height_ = 720;
@@ -1461,6 +1551,10 @@ void GameMenuPointerScreenClosed(uint32_t screen) {
 void InvalidateGameMenuPointer() {
   if (g_pointer)
     g_pointer->Invalidate();
+}
+void RecheckGameMenuPointerHover() {
+  if (g_pointer)
+    g_pointer->RecheckHover();
 }
 bool GameMenuPointerActive() {
   return g_native_menu_active.load();

@@ -19,6 +19,7 @@ void RecordGameMenuPointerSaveRow(float x, float y, float width, float height, i
 void RecordGameMenuPointerSaveKey(float x, float y, float width, float height, int row, int column);
 void GameMenuPointerScreenClosed(uint32_t screen);
 void InvalidateGameMenuPointer();
+void RecheckGameMenuPointerHover();
 bool GameMenuPointerActive();
 bool GameMenuPointerUsesKeyboard();
 // Whether the active front-end screen is the title splash or a save slot or

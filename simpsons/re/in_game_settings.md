@@ -27,9 +27,12 @@ is readable but direct writes are ignored; `splice` clears arrays through the in
 ownership rules. This prevents old buttons from surviving on a shorter page.
 
 The five original reference clips retain their font metadata and measured scale (about 67%).
-Pages with more settings use four rows and a More entry. The input listener stops before a
-rebuild and restarts once after button activation. New titles temporarily replace the original
-Options title string during its native text draw and restore it afterward.
+Pages with more settings show four rows and a More entry; Left and Right page in both directions
+while keeping the selection on More, and Back restores the previous page's selection. The input
+listener stops before a rebuild and restarts once; button activation is repeated on the next
+game tick once the rebuilt text fields exist. Dynamic Text placeholders are hidden during
+rebuilds, and new titles temporarily replace the original Options title string during its native
+text draw and restore it afterward.
 
 ## Settings and assignments
 

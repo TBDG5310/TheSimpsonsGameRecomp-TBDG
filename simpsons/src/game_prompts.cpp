@@ -592,6 +592,8 @@ REX_FUNC(sub_826BEEE0) {
 
 REX_FUNC(sub_827FA580) {
   const auto text_block = ctx.r3.u32;
+  if (GameMenuSuppressText(base, text_block))
+    return;
   auto replacement = game_ui::SavesTextForText(base, text_block);
   if (game_ui::DrawNativeSavesWidget(ctx, base, text_block))
     return;

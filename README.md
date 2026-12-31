@@ -450,8 +450,9 @@ including separate prompts for the two players in split screen. Button names bak
 still use the original design.
 
 Springfield free roam also accepts a second player. Assign their input in **Players**, then
-press Start on that input to join. **Two players in Springfield** is enabled by default;
-changing it requires a restart. Episode and time-trial player limits are kept.
+press Start on that input to join. **Springfield co-op** in the in-game Players screen (called
+**Two players in Springfield** in the launcher) is enabled by default; changing it requires a
+restart. Episode and time-trial player limits are kept.
 
 **Keyboard and mouse.** Turn on *Play with keyboard & mouse* in the launcher's Settings tab, or
 use **Options → Recomp settings → Keyboard and mouse**. The game takes the

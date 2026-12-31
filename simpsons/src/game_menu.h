@@ -18,9 +18,12 @@ void TickGameMenu(PPCContext& ctx, uint8_t* base);
 
 // A title replacement for the original Options text field, if this page owns it.
 uint32_t GameMenuTitleForText(const uint8_t* base, uint32_t text);
+// Hide the original root labels until the first rebuild replaces them.
+bool GameMenuSuppressText(const uint8_t* base, uint32_t text);
 
 bool GameMenuIsVisible();
 uint32_t GameMenuPromptPlayer();
 bool GameMenuUsesKeyboard();
 bool GameMenuCapturingInput();
 void GameMenuSetKeyboardInput(bool keyboard);
+void GameMenuSetPointerAction(bool pointer);

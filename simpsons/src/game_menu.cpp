@@ -69,6 +69,7 @@ using Clock = std::chrono::steady_clock;
 constexpr uint32_t kOptionsScreen = 0x82D08DDC;
 constexpr uint32_t kOptionsState = 0x82D08DE0;
 constexpr size_t kRowsPerPage = 4;
+thread_local bool g_pointer_action = false;
 
 enum class Apply { kRestart, kGame, kInput, kPresenter, kSwap, kGpu, kWindow, kAudio };
 enum class Page {
@@ -107,6 +108,11 @@ struct Row {
   simpsons::modkit::Json mod_value;
   bool enabled = true;
   bool operator==(const Row&) const = default;
+};
+struct PageState {
+  Page page;
+  size_t offset;
+  int selection;
 };
 
 std::vector<Choice> Choices(std::string_view list) {
@@ -154,10 +160,14 @@ class GameMenu final : public rex::ui::WindowInputListener {
       return;
     movie_ = std::move(movie);
     page_ = Page::kRoot;
+    history_.clear();
     controller_player_ = input_ ? input_->GetLastActivePlayer() : 0;
     offset_ = 0;
     // The Options timeline creates its references on the next APT update.
-    rebuild_after_ = 2;
+    // Try the first frame boundary after that update; Rebuild waits again if
+    // the reference clips are not ready yet.
+    rebuild_after_ = 1;
+    pending_activate_ = false;
     visible_ = true;
   }
   void Leave() {
@@ -166,6 +176,8 @@ class GameMenu final : public rex::ui::WindowInputListener {
     visible_ = false;
     CancelCapture();
     Save();
+    history_.clear();
+    pending_activate_ = false;
     rebuild_after_ = 0;
   }
 
@@ -183,6 +195,15 @@ class GameMenu final : public rex::ui::WindowInputListener {
     }
     if (state == 0)
       return;
+    if (state == 1 && pending_activate_ && !rebuild_after_) {
+      pending_activate_ = false;
+      if (!shown_.empty()) {
+        const int selection =
+            std::clamp(apt_.Number("Options.currentSelection"), 0, int(shown_.size()) - 1);
+        const std::array<std::string, 1> args{std::to_string(selection)};
+        apt_.Invoke("activateMenuButtons", args);
+      }
+    }
     if (state == 1 && rebuild_after_ && --rebuild_after_ == 0)
       Rebuild(apt_.Number("Options.currentSelection"));
     std::deque<int> keys;
@@ -257,7 +278,7 @@ class GameMenu final : public rex::ui::WindowInputListener {
         Leave();
         return false;
       }
-      Open(Parent(page_));
+      Back();
       return true;
     }
     if (selection < 0 || size_t(selection) >= shown_.size())
@@ -286,9 +307,18 @@ class GameMenu final : public rex::ui::WindowInputListener {
         }
       }
     } else if (row.action == Action::kMore) {
-      if (key == 6) {
-        offset_ = offset_ + kRowsPerPage >= rows_.size() ? 0 : offset_ + kRowsPerPage;
-        Rebuild();
+      if (key == 2 || key == 3 || key == 6) {
+        if (key == 2) {
+          const size_t pages = (rows_.size() + kRowsPerPage - 1) / kRowsPerPage;
+          offset_ = offset_ >= kRowsPerPage ? offset_ - kRowsPerPage
+                                            : (pages - 1) * kRowsPerPage;
+        } else {
+          offset_ = offset_ + kRowsPerPage >= rows_.size() ? 0 : offset_ + kRowsPerPage;
+        }
+        // Keep the cursor on the More row across page changes so Left/Right,
+        // Confirm and the wheel can keep paging without navigating down.
+        const int more = int(std::min(kRowsPerPage, rows_.size() - offset_));
+        Rebuild(more);
       }
     } else if (row.action == Action::kModOpen && key == 6) {
       mod_page_ = row.mod_page;
@@ -346,6 +376,26 @@ class GameMenu final : public rex::ui::WindowInputListener {
     return true;
   }
 
+  bool SuppressText(const uint8_t* base, uint32_t text) const {
+    if (!alive_->load() || !visible_ || !text || LoadGuestU32(base, kOptionsState) != 1)
+      return false;
+    const auto raw = LoadGuestU32(base, text + 84);
+    if (!raw)
+      return false;
+    const auto* original = reinterpret_cast<const char*>(GuestToHost(base, raw));
+    // Newly attached option text fields start as white "Dynamic Text"
+    // placeholders until initializeButtons assigns their real labels. Never
+    // draw them during an Options rebuild.
+    if (std::strcmp(original, "Dynamic Text") == 0)
+      return true;
+    if (!rebuild_after_ || page_ != Page::kRoot)
+      return false;
+    return std::strcmp(original, "$FE_Audio") == 0 ||
+           std::strcmp(original, "$FE_Controls") == 0 ||
+           std::strcmp(original, "$FE_Downloads") == 0 ||
+           std::strcmp(original, "$FE_Credits") == 0;
+  }
+
   uint32_t TitleForText(const uint8_t* base, uint32_t text) const {
     if (!alive_->load() || !visible_ || page_ == Page::kRoot || !title_ || !text ||
         LoadGuestU32(base, kOptionsState) != 1)
@@ -365,7 +415,11 @@ class GameMenu final : public rex::ui::WindowInputListener {
   void SetKeyboardInput(bool keyboard) { keyboard_used_ = keyboard; }
   void ControllerActivity(uint32_t player) {
     keyboard_used_ = false;
-    controller_player_ = std::min(player, 1u);
+    // Pointer-dispatched actions inherit GetMenuPlayer() as their player
+    // argument; they must not overwrite the controller's prompt brand.
+    if (!g_pointer_action)
+      controller_player_ = std::min(player, 1u);
+    GameMenuPointerInputSource(0);
   }
   bool visible() const { return alive_->load() && visible_; }
   uint32_t prompt_player() const { return controller_player_; }
@@ -596,9 +650,25 @@ class GameMenu final : public rex::ui::WindowInputListener {
     return Page::kPC;
   }
   void Open(Page page) {
+    const int selection = std::clamp(apt_.Number("Options.currentSelection"), 0,
+                                     std::max(0, int(shown_.size()) - 1));
+    history_.push_back({page_, offset_, selection});
     page_ = page;
     offset_ = 0;
     Rebuild();
+  }
+  void Back() {
+    if (history_.empty()) {
+      page_ = Parent(page_);
+      offset_ = 0;
+      Rebuild();
+      return;
+    }
+    const PageState state = history_.back();
+    history_.pop_back();
+    page_ = state.page;
+    offset_ = state.offset;
+    Rebuild(state.selection);
   }
   bool IsVulkan() const {
     return graphics_ && graphics_->name().find("Vulkan") != std::string::npos;
@@ -712,42 +782,26 @@ class GameMenu final : public rex::ui::WindowInputListener {
         }
         break;
       case Page::kPC:
-        Select("Frame rate", "frame_rate",
-               "30|30 FPS;60|60 FPS;90|90 FPS;120|120 FPS;144|144 FPS;165|165 FPS;240|240 FPS;0|Unlimited",
-               Apply::kGame);
-        Select("Resolution", "resolution",
-               "|720p (Default);720p|1280x720 (720p);1080p|1920x1080 (1080p);1440p|2560x1440 (1440p);4k|3840x2160 (4K)",
-               Apply::kRestart);
-        Select("Render resolution", "resolution_scale",
-               "1|1x (720p);2|2x (1440p);3|3x (2160p);4|4x (2880p)", Apply::kRestart);
-        Select("Aspect ratio", "present_aspect_ratio",
-               "auto|Auto (Monitor);fill|Fit to Screen;16:9|16:9;16:10|16:10;21:9|21:9;4:3|4:3",
-               Apply::kPresenter);
-        Select("Visual style", "visual_style",
-               "cartoon|Simpsons Cartoon;original|Original", Apply::kRestart);
         Link("Graphics", Page::kGraphics);
         Link("Display", Page::kDisplay);
         Link("Sound", Page::kAudio);
 #if !REX_PLATFORM_ANDROID
         Link("Keyboard and mouse", Page::kControls);
 #endif
-        Link("Players", Page::kPlayers);
         Toggle("Cheats", "cheats", Apply::kGame);
-        ScreenLink("Debug menu", game_ui::Screen::kDebugMenu);
-        rows_.push_back(Row{.label = "Exit application", .action = Action::kExit});
         break;
       case Page::kSaves:
         break;
       case Page::kGraphics:
 #if REX_PLATFORM_WIN32
-        Select("Renderer", "gpu",
-               "|Automatic;vulkan|Vulkan;d3d12|Direct3D 12;d3d11|Direct3D 11 (experimental)",
+        Select("Graphics backend", "gpu",
+               "|Automatic;vulkan|Vulkan;d3d12|D3D12;d3d11|D3D11",
                Apply::kRestart);
 #endif
         Select("Render resolution", "resolution_scale",
-               "1|1x (720p);2|2x (1440p);3|3x (2160p);4|4x (2880p)", Apply::kRestart);
-        Select("Visual style", "visual_style",
-               "cartoon|Simpsons Cartoon;original|Original", Apply::kRestart);
+               "1|1x;2|2x;3|3x;4|4x", Apply::kRestart);
+        Select("Look", "visual_style",
+               "cartoon|Cartoon;original|Original", Apply::kRestart);
         Toggle("GPU API calls", "native_gpu_calls", Apply::kRestart);
         Select("Texture filtering", "anisotropic_override",
                "-1|Original;0|Off;2|2x;3|4x;4|8x;5|16x", Apply::kGpu);
@@ -771,7 +825,7 @@ class GameMenu final : public rex::ui::WindowInputListener {
                "auto|Auto (Monitor);fill|Fit to Screen;16:9|16:9;16:10|16:10;21:9|21:9;4:3|4:3",
                Apply::kPresenter);
         Select("Resolution", "resolution",
-               "|720p (Default);720p|1280x720 (720p);1080p|1920x1080 (1080p);1440p|2560x1440 (1440p);4k|3840x2160 (4K)",
+               "|Automatic;720p|720p;1080p|1080p;1440p|1440p;4k|4K",
                Apply::kRestart);
 #endif
         Select("Frame rate", "frame_rate",
@@ -792,10 +846,10 @@ class GameMenu final : public rex::ui::WindowInputListener {
         break;
       case Page::kCharacters:
         if (IsVulkan()) {
-          Select("Character smoothing", "character_tessellation",
+          Select("Tessellation", "character_tessellation",
                  "off|Off;low|Low;medium|Medium;high|High", Apply::kRestart);
         }
-        Select("Ink outlines", "ink_outlines", "original|Original;soft|Soft;off|Off",
+        Select("Outlines", "ink_outlines", "original|Original;soft|Soft;off|Off",
                Apply::kRestart);
         Slider("Outline strength", "ink_outline_strength", 0, 1, .05f, Apply::kRestart);
         Slider("Outline width", "ink_line_weight", 1, 3, .25f, Apply::kGpu);
@@ -866,7 +920,7 @@ class GameMenu final : public rex::ui::WindowInputListener {
         Select("Camera deadzone", "camera_deadzone",
                "-1|Original;0|0%;5|5%;10|10%;15|15%;20|20%;25|25%;30|30%;40|40%;50|50%;"
                "60|60%;70|70%;80|80%;90|90%", Apply::kGame);
-        Toggle("Two players in Springfield", "freeroam_coop", Apply::kRestart);
+        Toggle("Springfield co-op", "freeroam_coop", Apply::kRestart);
         break;
       case Page::kPlayer1:
       case Page::kPlayer2: {
@@ -924,12 +978,22 @@ class GameMenu final : public rex::ui::WindowInputListener {
     }
     if (text.empty())
       text = "Unbound";
-    if (text.size() > 32)
+    if (row.action == Action::kBind) {
+      // Keep long multi-key bindings on one native line; keep the ellipsis so
+      // the shortened display is still explicit.
+      constexpr size_t kBindLine = 30;
+      const size_t prefix = row.label.size() + 2;
+      const size_t budget = prefix < kBindLine ? kBindLine - prefix : 1;
+      if (text.size() > budget)
+        text = text.substr(0, budget > 3 ? budget - 3 : 0) + "...";
+    } else if (text.size() > 32) {
       text = text.substr(0, 29) + "...";
+    }
     return row.label + ": " + text +
            (row.apply == Apply::kRestart && row.action == Action::kNone ? " (restart)" : "");
   }
   void Rebuild(int selection = 0) {
+    pending_activate_ = false;
     if (!apt_.ready())
       return;
     InvalidateGameMenuPointer();
@@ -1018,11 +1082,16 @@ class GameMenu final : public rex::ui::WindowInputListener {
     apt_.SetArray("Options.RemoveItems", {});
     apt_.SetText("InitialSelection", "");
     apt_.Invoke("initializeButtons");
-    const std::array<std::string, 1> args{
-        std::to_string(std::clamp(selection, 0, int(shown_.size()) - 1))};
-    apt_.Invoke("activateMenuButtons", args);
-    apt_.SetNumber("Options.currentSelection", std::clamp(selection, 0, int(shown_.size()) - 1));
+    const int clamped = std::clamp(selection, 0, int(shown_.size()) - 1);
+    const std::array<std::string, 1> args{std::to_string(clamped)};
+    apt_.SetNumber("Options.currentSelection", clamped);
     apt_.Invoke("startKeyListener");
+    apt_.Invoke("activateMenuButtons", args);
+    // The native movie attaches the button text fields during
+    // initializeButtons; activating the highlight on the next game tick
+    // guarantees the selected button exists before its pulse starts.
+    pending_activate_ = true;
+    RecheckGameMenuPointerHover();
     next_mod_refresh_ = Clock::now() + std::chrono::milliseconds(250);
     REXLOG_INFO("[game-menu] Native page {}, {} rows", int(page_), shown_.size());
   }
@@ -1045,6 +1114,8 @@ class GameMenu final : public rex::ui::WindowInputListener {
   bool reference_scales_ready_ = false;
   std::string movie_, capturing_, mod_page_, mod_title_;
   Page page_ = Page::kRoot;
+  std::vector<PageState> history_;
+  bool pending_activate_ = false;
   uint32_t title_ = 0, controller_player_ = 0;
   size_t offset_ = 0;
   unsigned rebuild_after_ = 0;
@@ -1089,9 +1160,16 @@ void GameMenuSetKeyboardInput(bool keyboard) {
   if (g_menu)
     g_menu->SetKeyboardInput(keyboard);
 }
+void GameMenuSetPointerAction(bool pointer) {
+  g_pointer_action = pointer;
+}
 
 uint32_t GameMenuTitleForText(const uint8_t* base, uint32_t text) {
   return g_menu ? g_menu->TitleForText(base, text) : 0;
+}
+
+bool GameMenuSuppressText(const uint8_t* base, uint32_t text) {
+  return g_menu && g_menu->SuppressText(base, text);
 }
 
 namespace {
