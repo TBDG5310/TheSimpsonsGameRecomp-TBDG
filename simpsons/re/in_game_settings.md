@@ -82,8 +82,9 @@ player instead of a viewport actor.
 Linux live checks cover the original TV screen, root and nested pages, shorter pages, keyboard
 navigation, controller assignment, automatic PlayStation face icons, native keyboard keycaps,
 original Audio and pause-menu settings. The input fixture covers separate keyboard/controller
-states, swaps, per-player prompt overrides, hotplug, held-input suppression, any-user events and
-config preservation. Windows and Android source checks are separate from device playtests.
+states, swaps, per-player prompt overrides, hotplug, held-input suppression, any-user events,
+config preservation, and injected controller activity for last-active-player and menu-player
+tracking. Windows and Android source checks are separate from device playtests.
 
 Names embedded in artwork and literal button names are not all converted. Two-player viewport
 ownership uses the camera slots at `manager + 20 + 4 * slot` and their integer bounds at

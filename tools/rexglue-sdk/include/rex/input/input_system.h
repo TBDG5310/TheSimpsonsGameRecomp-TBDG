@@ -67,6 +67,8 @@ class InputSystem : public system::IInputSystem {
   // Gameplay movement shaping for keyboard left-stick input (normalization
   // and smoothing). Inactive in menus, UI screens, overlays and freecam.
   void SetMovementShapingActive(bool active);
+  // Test-injected controller input currently being held (input_inject_file).
+  bool InjectedControllerActive();
   // MnK-generated controller buttons hidden while a native menu handles the
   // action itself (physical controllers are unaffected).
   void SetMnkButtonSuppression(uint16_t buttons);
@@ -102,6 +104,7 @@ class InputSystem : public system::IInputSystem {
   std::vector<std::unique_ptr<InputDriver>> drivers_;
   std::mutex routing_mutex_;
   std::unordered_map<std::string, Activity> activity_;
+  std::array<Activity, 4> injected_activity_{};
   std::array<InputDevice, 4> active_devices_{};
   // Automatic controller ownership survives another controller unplugging.
   std::array<std::string, 4> automatic_gamepads_{};

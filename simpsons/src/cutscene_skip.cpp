@@ -57,6 +57,7 @@ std::atomic<Phase> g_phase{Phase::kHidden};
 std::atomic<uint16_t> g_keys{0};
 std::array<uint16_t, 4> g_held{};
 std::array<uint8_t, 4> g_triggers{};
+std::array<std::array<int, 6>, 4> g_activity_used{};
 bool g_armed = false, g_paused = false, g_pointer = false;
 bool g_drawn = false, g_no_canvas = false;
 Clock::time_point g_hint_until{};
@@ -379,7 +380,20 @@ void TickCutsceneSkip(PPCContext& ctx, uint8_t* base) {
         uint8_t(pad.gamepad.left_trigger > 30) | uint8_t(pad.gamepad.right_trigger > 30) << 1;
     const auto trigger_edge = triggers & ~g_triggers[player];
     g_triggers[player] = triggers;
-    if (edge || trigger_edge) {
+    bool stick_moved = false;
+    auto check = [&](size_t axis, int value, int rest, int step) {
+      if (std::abs(value) <= rest) {
+        g_activity_used[player][axis] = 0;
+      } else if (std::abs(value - g_activity_used[player][axis]) > step) {
+        g_activity_used[player][axis] = value;
+        stick_moved = true;
+      }
+    };
+    check(0, pad.gamepad.thumb_lx, 6000, 3000);
+    check(1, pad.gamepad.thumb_ly, 6000, 3000);
+    check(2, pad.gamepad.thumb_rx, 6000, 3000);
+    check(3, pad.gamepad.thumb_ry, 6000, 3000);
+    if (edge || trigger_edge || stick_moved) {
       pressed |= edge;
       if (trigger_edge)
         pressed |= kReveal;
@@ -465,6 +479,7 @@ REX_FUNC(sub_826B8B70) {
     g_keys = 0;
     g_held = {};
     g_triggers = {};
+    g_activity_used = {};
     g_armed = g_paused = g_drawn = g_no_canvas = false;
     g_ready = false;
     SetPhase(Phase::kHidden);

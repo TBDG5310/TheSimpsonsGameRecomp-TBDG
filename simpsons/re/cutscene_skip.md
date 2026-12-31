@@ -4,15 +4,16 @@
 Patches; the native Extras menu can change it in the running game. Turning it off restores the
 original movie controls. `cutscene_skip_log` enables transition diagnostics.
 
-During a story video, a fresh non-B button shows the bottom-right hint for four seconds. B
-opens the question and pauses the decoder; a separate A confirms, and B cancels. Held input
-from loading or from opening the question cannot confirm it. Cancel wins if A and B arrive
-together. Each assigned player can operate the question; its glyphs follow the player who
-last pressed a button, the selected controller style, or the actual keyboard bindings.
+During a story video, a fresh non-B button or trigger shows the bottom-right hint for four
+seconds. B opens the question and pauses the decoder; a separate A confirms, and B cancels.
+Held input from loading or from opening the question cannot confirm it. Cancel wins if A and B
+arrive together. Each assigned player can operate the question; its glyphs follow the last
+active player, selected controller style, or actual keyboard bindings.
 
-Mouse and touch taps use normalized guest-image coordinates, including letterboxing. The
-hint is clickable, as are both choices. A drag or a release on a different choice does not
-confirm. Input is handled by the movie controls and does not open a host UI screen.
+Mouse and touch taps use normalized guest-image coordinates, including letterboxing. A click
+or tap anywhere reveals the hidden hint, and the shown hint and both choices are clickable. A
+drag or a release on a different choice does not confirm. Input is handled by the movie
+controls and does not open a host UI screen.
 
 ## Movie lifecycle
 

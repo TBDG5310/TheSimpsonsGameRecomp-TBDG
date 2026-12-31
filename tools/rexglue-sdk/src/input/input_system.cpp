@@ -119,9 +119,14 @@ class InputInjector {
   explicit InputInjector(const char* suffix = "") : suffix_(suffix) {}
   bool enabled() const { return !REXCVAR_GET(input_inject_file).empty(); }
   bool connected() const { return connected_.load(std::memory_order_relaxed); }
+  bool Active() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::chrono::steady_clock::now() < release_at_ &&
+           (buttons_ || lx_ || ly_ || rx_ || ry_ || lt_ || rt_);
+  }
 
   // Adds the active injected control to the state; returns true if enabled.
-  bool Apply(X_INPUT_STATE& state) {
+  bool Apply(X_INPUT_STATE& state, X_INPUT_GAMEPAD* injected = nullptr) {
     if (!enabled()) {
       return false;
     }
@@ -165,6 +170,15 @@ class InputInjector {
     if (rx || ry) {
       state.gamepad.thumb_rx = rx;
       state.gamepad.thumb_ry = ry;
+    }
+    if (injected) {
+      injected->buttons = buttons;
+      injected->left_trigger = lt;
+      injected->right_trigger = rt;
+      injected->thumb_lx = lx;
+      injected->thumb_ly = ly;
+      injected->thumb_rx = rx;
+      injected->thumb_ry = ry;
     }
     return true;
   }
@@ -543,10 +557,43 @@ X_RESULT InputSystem::ReadPlayer(uint32_t player, X_INPUT_STATE* out_state,
     }
     active_devices_[player] = chosen;
   }
-  if (player == 0 && g_input_injector.Apply(selected)) found = true;
+  X_INPUT_GAMEPAD injected{};
+  bool injected_enabled = false;
+  if (player == 0 && g_input_injector.Apply(selected, &injected)) {
+    found = true;
+    injected_enabled = true;
+  }
   if (player == 1 && g_input_injector_p2.enabled()) {
     // Polls the ".p2" file; reports a controller only once it has been used.
-    if (g_input_injector_p2.Apply(selected) && g_input_injector_p2.connected()) found = true;
+    if (g_input_injector_p2.Apply(selected, &injected)) injected_enabled = true;
+    if (injected_enabled && g_input_injector_p2.connected()) found = true;
+  }
+  if (injected_enabled && player < 4) {
+    // Injected controller input stands in for a real device for prompt
+    // ownership as well as state: record the same activity/button edges.
+    auto& activity = injected_activity_[player];
+    bool moved = false;
+    auto check = [&](size_t axis, int value, int rest, int step) {
+      if (std::abs(value) <= rest) {
+        activity.used[axis] = 0;
+      } else if (std::abs(value - activity.used[axis]) > step) {
+        activity.used[axis] = value;
+        moved = true;
+      }
+    };
+    check(0, injected.thumb_lx, 6000, 3000);
+    check(1, injected.thumb_ly, 6000, 3000);
+    check(2, injected.thumb_rx, 6000, 3000);
+    check(3, injected.thumb_ry, 6000, 3000);
+    check(4, injected.left_trigger, 30, 8);
+    check(5, injected.right_trigger, 30, 8);
+    const uint16_t edges = uint16_t(injected.buttons & ~activity.previous.buttons);
+    if (moved || edges) {
+      activity.order = ++activity_order_;
+      last_active_player_ = player;
+      if (edges & (X_INPUT_GAMEPAD_START | X_INPUT_GAMEPAD_BACK)) menu_player_ = player;
+    }
+    activity.previous = injected;
   }
   if (const auto buttons = ReadMenuButtons(player)) {
     selected.gamepad.buttons = uint16_t(selected.gamepad.buttons) | buttons;
@@ -647,6 +694,10 @@ void InputSystem::SetMovementShapingActive(bool active) {
   for (const auto& driver : drivers_)
     if (auto* keyboard = dynamic_cast<mnk::MnkInputDriver*>(driver.get()))
       keyboard->SetMovementShapingActive(active);
+}
+
+bool InputSystem::InjectedControllerActive() {
+  return g_input_injector.Active() || g_input_injector_p2.Active();
 }
 
 void InputSystem::SetMnkButtonSuppression(uint16_t buttons) {

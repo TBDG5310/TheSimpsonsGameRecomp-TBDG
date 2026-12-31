@@ -111,6 +111,10 @@ struct MenuRow {
   bool save_slot = false;
   Hit hit;
 };
+struct DeviceActivity {
+  uint16_t buttons = 0;
+  std::array<int, 6> used{};
+};
 
 class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::WindowListener {
  public:
@@ -330,6 +334,10 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
       input_->SetMnkButtonSuppression(
           save_prompts_.load(std::memory_order_relaxed) ? rex::input::X_INPUT_GAMEPAD_X : 0);
     }
+    // Controller activity must be noticed even while a popup has no movie
+    // path yet; prompts depend on this source on every active screen.
+    if (active_ && input_)
+      UpdateControllerActivity(handler);
     if (!active_ || !path)
       return;
     const std::string movie(reinterpret_cast<const char*>(GuestToHost(base, path)));
@@ -441,25 +449,49 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
     }
     StepCharacter(ctx, base, generation);
     StepCarousel(ctx, base, generation);
-    if (input_) {
-      for (const auto& device : input_->GetDevices()) {
-        if (device.kind == rex::input::DeviceKind::kKeyboard)
-          continue;
-        rex::input::X_INPUT_STATE state{};
-        if (input_->GetDeviceState(device.id, &state) != X_ERROR_SUCCESS)
-          continue;
-        auto& before = buttons_[device.id];
-        if (uint16_t(state.gamepad.buttons) & ~before) {
-          source_ = 0;
-          GameMenuSetKeyboardInput(false);
-          if (handler == kPopupInput && delete_popup_ &&
-              (state.gamepad.buttons &
-               (rex::input::X_INPUT_GAMEPAD_DPAD_UP |
-                rex::input::X_INPUT_GAMEPAD_DPAD_DOWN)))
-            delete_yes_ = !delete_yes_;
+  }
+
+  void UpdateControllerActivity(uint32_t handler) {
+    if (input_->InjectedControllerActive()) {
+      source_ = 0;
+      mouse_travel_.store(0, std::memory_order_relaxed);
+      GameMenuSetKeyboardInput(false);
+    }
+    for (const auto& device : input_->GetDevices()) {
+      if (device.kind == rex::input::DeviceKind::kKeyboard)
+        continue;
+      rex::input::X_INPUT_STATE state{};
+      if (input_->GetDeviceState(device.id, &state) != X_ERROR_SUCCESS)
+        continue;
+      auto& activity = activity_[device.id];
+      const auto& pad = state.gamepad;
+      // Match InputSystem::ReadPlayer's stick/trigger activity thresholds.
+      bool moved = false;
+      auto check = [&](size_t axis, int value, int rest, int step) {
+        if (std::abs(value) <= rest) {
+          activity.used[axis] = 0;
+        } else if (std::abs(value - activity.used[axis]) > step) {
+          activity.used[axis] = value;
+          moved = true;
         }
-        before = state.gamepad.buttons;
+      };
+      check(0, pad.thumb_lx, 6000, 3000);
+      check(1, pad.thumb_ly, 6000, 3000);
+      check(2, pad.thumb_rx, 6000, 3000);
+      check(3, pad.thumb_ry, 6000, 3000);
+      check(4, pad.left_trigger, 30, 8);
+      check(5, pad.right_trigger, 30, 8);
+      const bool button_edge = (uint16_t(pad.buttons) & ~activity.buttons) != 0;
+      if (moved || button_edge) {
+        source_ = 0;
+        mouse_travel_.store(0, std::memory_order_relaxed);
+        GameMenuSetKeyboardInput(false);
+        if (button_edge && handler == kPopupInput && delete_popup_ &&
+            (pad.buttons &
+             (rex::input::X_INPUT_GAMEPAD_DPAD_UP | rex::input::X_INPUT_GAMEPAD_DPAD_DOWN)))
+          delete_yes_ = !delete_yes_;
       }
+      activity.buttons = pad.buttons;
     }
   }
 
@@ -1564,7 +1596,7 @@ class MenuPointer final : public rex::ui::WindowInputListener, public rex::ui::W
   std::vector<MenuRow> rows_;
   std::vector<Hit> footers_, picks_, labels_;
   std::deque<Command> commands_;
-  std::map<std::string, uint16_t> buttons_;
+  std::map<std::string, DeviceActivity> activity_;
   std::set<std::string> logged_texts_;
   uint64_t generation_ = 0, pressed_generation_ = 0;
   uint64_t next_hit_identity_ = 0;

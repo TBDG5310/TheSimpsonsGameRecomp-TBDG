@@ -560,11 +560,12 @@ they require a restart. Colour grading shares the FXAA pass when it is enabled; 
 uses a separate pass. Original skips colour grading entirely.
 
 **Skip cutscenes.** Enable **Skip cutscenes** in the launcher's **Patches** tab, or in the game's
-**Extras** menu. During a story video, tap another button to reveal the bottom-right skip hint;
-press B to pause the video and ask for confirmation. A skips; B keeps watching. Prompts follow
-your controller or rebound keyboard controls. The hint and question use the game's own renderer,
-fonts and button icons. You can also click or tap the hint and the confirmation choices. This
-works on a first viewing and does not require changing the save or video files.
+**Extras** menu. During a story video, tap another button or trigger, or click or tap anywhere to
+reveal the bottom-right skip hint; press B to pause the video and ask for confirmation. A skips;
+B keeps watching. Prompts follow your controller or rebound keyboard controls. The hint and
+question use the game's own renderer, fonts and button icons. You can also click or tap the hint
+and the confirmation choices. This works on a first viewing and does not require changing the
+save or video files.
 
 **Start episode.** The launcher's **Patches** tab can start a new game in any of the 18 episodes.
 As the chosen episode starts, the new game runs the game's own episode cheat, which marks every
