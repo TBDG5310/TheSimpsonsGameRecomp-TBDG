@@ -86,15 +86,19 @@ states, swaps, per-player prompt overrides, hotplug, held-input suppression, any
 config preservation. Windows and Android source checks are separate from device playtests.
 
 Names embedded in artwork and literal button names are not all converted. Two-player viewport
-ownership uses the active camera slots and their integer bounds at
-`manager + 36 + 16 * slot`. Slot 0 is the full-screen view, slots 1 and 2 are the two players' views.
-The count includes inactive cameras, and director ids identify characters rather than players.
-A live keyboard/controller check in Big Super Happy Fun Fun Game confirmed the split layout and
-separate character control. HUD text drawn into separate half-size targets uses the original
-`0x82734200` draw context at `0x82D097AC`: the split flag is at +112 and the player pass is at
-+116 (1 or 2). That explicit owner applies only when split passes are enabled; full-image HUD
-draws select their owner from the final font quad's viewport. Campaign-wide prompt coverage
-remains to be checked.
+ownership uses the camera slots at `manager + 20 + 4 * slot` and their integer bounds at
+`manager + 36 + 16 * slot`. Slot 0 is the full-screen view, slots 1 and 2 are the two players'
+views. The count includes inactive cameras, and director ids identify characters rather than
+players. Each viewport's director index at `manager + 304 + 4 * slot` points to a 440-byte
+director whose camera at +0x84 leads to the gameplay camera's actor at +268 and its native input
+port bind at +2076. Prompts resolve their logical player from that actor bind, not from the
+viewport's left/right order or from the input family's position in the gamepad list.
+HUD text drawn into separate half-size targets uses the original `0x82734200` draw context at
+`0x82D097AC`: the split flag is at +112 and the player pass is at +116 (1 or 2). Split passes and
+full-image coordinates are mapped through the same viewport-director-actor path, while the
+current drawing viewport is identified from the font manager's camera at +44. Live Windows
+split-screen checks cover independent prompt styles in normal and flipped viewport/port orders.
+Campaign-wide prompt coverage remains to be checked.
 
 ## Mouse and touch
 

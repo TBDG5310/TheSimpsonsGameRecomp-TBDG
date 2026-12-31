@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <unordered_map>
 
 #include <rex/cvar.h>
 #include <rex/input/input_system.h>
@@ -66,8 +67,16 @@ constexpr uint32_t kActorPort = 2032;
 constexpr auto kRawLookHold = std::chrono::milliseconds(100);
 
 rex::input::InputSystem* g_input = nullptr;
-bool g_raw_look_held = false;
-std::chrono::steady_clock::time_point g_last_raw_look{};
+
+// Raw mouse look belongs to the MnK player's logical input slot. Track each
+// camera's manual-look gesture separately so split-screen cameras owned by
+// other players never toggle or suppress their own auto-follow.
+constexpr uint32_t kNoPort = UINT32_MAX;
+struct RawLookHold {
+  bool held = false;
+  std::chrono::steady_clock::time_point last{};
+};
+std::unordered_map<uint32_t, RawLookHold> g_raw_look_holds;
 
 // sub_8295DC38 applies the free-roam vertical pitch spring in its normal
 // path: pull the camera down while the target is airborne/falling, and ease
@@ -81,6 +90,45 @@ thread_local uint32_t g_camera_pitch_guard_value = 0;
 
 bool MnkCameraLookActive() {
   return REXCVAR_QUERY(bool, mnk_mode) && REXCVAR_QUERY(bool, mnk_direct_mouse_camera);
+}
+
+uint32_t MnkPlayerPort() {
+  const int32_t index = REXCVAR_QUERY(int32_t, mnk_user_index);
+  return index >= 0 && index < 4 ? static_cast<uint32_t>(index) : kNoPort;
+}
+
+bool IsMnkPort(uint32_t port) {
+  return port != kNoPort && port == MnkPlayerPort();
+}
+
+bool RawLookAvailable() {
+  return g_input && MnkCameraLookActive() && g_input->CanRawLook();
+}
+
+void ClearRawLookHold(uint32_t camera) {
+  g_raw_look_holds.erase(camera);
+}
+
+void ClearAllRawLookHolds() {
+  g_raw_look_holds.clear();
+}
+
+bool CameraRawLookHeld(uint32_t camera) {
+  auto it = g_raw_look_holds.find(camera);
+  if (it == g_raw_look_holds.end() || !it->second.held) {
+    return false;
+  }
+  if (std::chrono::steady_clock::now() - it->second.last >= kRawLookHold) {
+    g_raw_look_holds.erase(it);
+    return false;
+  }
+  return true;
+}
+
+void MarkCameraRawLookHeld(uint32_t camera) {
+  auto& hold = g_raw_look_holds[camera];
+  hold.held = true;
+  hold.last = std::chrono::steady_clock::now();
 }
 
 class FrameInputCutoff {
@@ -116,15 +164,24 @@ bool GameplayRawLookAllowed(const uint8_t* base) {
   return true;
 }
 
-bool RawLookSuppressed(const uint8_t* base) {
-  if (!g_input || !MnkCameraLookActive() || !g_input->CanRawLook()) {
+bool RawLookSuppressionPossible(const uint8_t* base, uint32_t camera) {
+  if (!RawLookAvailable()) {
     return false;
   }
   if (!REXCVAR_QUERY(bool, mnk_camera_autofollow)) {
     return !FreecamActive() && GameplayRawLookAllowed(base);
   }
-  return g_raw_look_held &&
-         std::chrono::steady_clock::now() - g_last_raw_look < kRawLookHold;
+  return CameraRawLookHeld(camera);
+}
+
+bool RawLookSuppressed(const uint8_t* base, uint32_t camera, uint32_t port) {
+  if (!RawLookAvailable() || !IsMnkPort(port)) {
+    return false;
+  }
+  if (!REXCVAR_QUERY(bool, mnk_camera_autofollow)) {
+    return !FreecamActive() && GameplayRawLookAllowed(base);
+  }
+  return CameraRawLookHeld(camera);
 }
 
 bool RecentManualLook(const uint8_t* base, uint32_t camera) {
@@ -134,34 +191,14 @@ bool RecentManualLook(const uint8_t* base, uint32_t camera) {
   return now - last < pause;
 }
 
-bool CameraPitchSuppressed(const uint8_t* base, uint32_t camera) {
-  if (!camera || !g_input || !MnkCameraLookActive() || !g_input->CanRawLook()) {
-    return false;
-  }
-  bool active = RawLookSuppressed(base);
-  if (!active && REXCVAR_QUERY(bool, mnk_camera_autofollow) &&
-      !FreecamActive() && GameplayRawLookAllowed(base)) {
-    // With auto-follow on, keep vertical auto-level/fall pull suppressed for
-    // the same pause window the game applies to horizontal auto-follow.
-    active = RecentManualLook(base, camera);
-  }
-  if (!active) {
-    return false;
-  }
-  // camera+162 is the alternate/override camera flag; C9C0 already leaves
-  // raw look off while it is set, so leave the native pitch path alone too.
-  if (simpsons::LoadGuestU8(base, camera + 162) != 0) {
-    return false;
-  }
-  // Bit 0x08 selects DC38's dedicated gameplay-override path (fixed/scripted
-  // camera behavior), whose pitch must not be suppressed.
-  return (simpsons::LoadGuestU32(base, camera + 376) & 0x08u) == 0;
-}
-
 // Both camera handlers ask the actor's input port for its controller slot and
 // skip the update when the virtual call fails or returns 6. Keep the pending
 // mouse delta for another handler/frame when the same guard rejects it.
-bool InputPortReady(PPCContext& ctx, uint8_t* base, uint32_t actor) {
+bool InputPortReady(PPCContext& ctx, uint8_t* base, uint32_t actor,
+                    uint32_t* out_port = nullptr) {
+  if (out_port) {
+    *out_port = kNoPort;
+  }
   if (!actor) {
     return false;
   }
@@ -175,44 +212,97 @@ bool InputPortReady(PPCContext& ctx, uint8_t* base, uint32_t actor) {
     return false;
   }
   uint32_t port = 0;
-  return CallGuest(ctx, base, function, {object}, &port) && port != 6;
+  if (!CallGuest(ctx, base, function, {object}, &port) || port == 6) {
+    return false;
+  }
+  if (out_port) {
+    *out_port = port;
+  }
+  return true;
+}
+
+bool CameraOwnedByMnk(PPCContext& ctx, uint8_t* base, uint32_t actor,
+                      uint32_t* out_port = nullptr) {
+  uint32_t port = kNoPort;
+  if (!InputPortReady(ctx, base, actor, &port) || !IsMnkPort(port)) {
+    return false;
+  }
+  if (out_port) {
+    *out_port = port;
+  }
+  return true;
+}
+
+bool CameraPitchSuppressed(PPCContext& ctx, uint8_t* base, uint32_t camera) {
+  if (!camera || !RawLookAvailable()) {
+    return false;
+  }
+  bool active = false;
+  if (!REXCVAR_QUERY(bool, mnk_camera_autofollow)) {
+    active = !FreecamActive() && GameplayRawLookAllowed(base);
+  } else {
+    // With auto-follow on, keep vertical auto-level/fall pull suppressed for
+    // the same pause window the game applies to horizontal auto-follow.
+    active = CameraRawLookHeld(camera) ||
+             (!FreecamActive() && GameplayRawLookAllowed(base) &&
+              RecentManualLook(base, camera));
+  }
+  if (!active) {
+    return false;
+  }
+  const uint32_t actor = simpsons::LoadGuestU32(base, camera + 268);
+  if (!CameraOwnedByMnk(ctx, base, actor)) {
+    return false;
+  }
+  // camera+162 is the alternate/override camera flag; C9C0 already leaves
+  // raw look off while it is set, so leave the native pitch path alone too.
+  if (simpsons::LoadGuestU8(base, camera + 162) != 0) {
+    return false;
+  }
+  // Bit 0x08 selects DC38's dedicated gameplay-override path (fixed/scripted
+  // camera behavior), whose pitch must not be suppressed.
+  return (simpsons::LoadGuestU32(base, camera + 376) & 0x08u) == 0;
 }
 
 // Keep the first handler's manual-look flag across report gaps while a mouse
 // gesture is ongoing; the camera's begin-frame pass clears it each frame.
 void KeepManualLookActive(PPCContext& ctx, uint8_t* base, uint32_t camera) {
-  if (!RawLookSuppressed(base)) {
-    g_raw_look_held = false;
+  if (!RawLookSuppressionPossible(base, camera)) {
+    ClearRawLookHold(camera);
     return;
   }
   if (simpsons::LoadGuestU8(base, camera + 162) != 0)
     return;
   const uint32_t actor = simpsons::LoadGuestU32(base, camera + 268);
-  if (!InputPortReady(ctx, base, actor))
+  uint32_t port = kNoPort;
+  if (!CameraOwnedByMnk(ctx, base, actor, &port) ||
+      !RawLookSuppressed(base, camera, port)) {
+    ClearRawLookHold(camera);
     return;
+  }
   const uint32_t flags = simpsons::LoadGuestU32(base, camera + 376);
   simpsons::StoreGuestU32(base, camera + 376, flags | 0x20);
 }
 
 void InjectRawLook(PPCContext& ctx, uint8_t* base, uint32_t camera, bool alternate) {
   if (!g_input) {
-    g_raw_look_held = false;
+    ClearAllRawLookHolds();
     return;
   }
   if (FreecamActive()) {
     // The free camera consumes the raw channel while it is active.
-    g_raw_look_held = false;
+    ClearAllRawLookHolds();
     return;
   }
   if (!MnkCameraLookActive()) {
     // Controller mode and stick-emulated mouse look are untouched by the direct path.
     g_input->TakeRawMouseDelta(nullptr, nullptr);
-    g_raw_look_held = false;
+    ClearAllRawLookHolds();
     return;
   }
   if (!GameplayRawLookAllowed(base)) {
     g_input->TakeRawMouseDelta(nullptr, nullptr);
-    g_raw_look_held = false;
+    ClearAllRawLookHolds();
     return;
   }
   if (!g_input->HasRawMouseDelta()) {
@@ -229,7 +319,9 @@ void InjectRawLook(PPCContext& ctx, uint8_t* base, uint32_t camera, bool alterna
   } else {
     actor = simpsons::LoadGuestU32(base, camera + 112);
   }
-  if (!InputPortReady(ctx, base, actor)) {
+  if (!CameraOwnedByMnk(ctx, base, actor)) {
+    // Leave the raw delta pending for the camera owned by the MnK player.
+    ClearRawLookHold(camera);
     return;
   }
 
@@ -242,8 +334,7 @@ void InjectRawLook(PPCContext& ctx, uint8_t* base, uint32_t camera, bool alterna
     return;
   }
   if (!alternate) {
-    g_raw_look_held = true;
-    g_last_raw_look = std::chrono::steady_clock::now();
+    MarkCameraRawLookHeld(camera);
     // The first handler rotates camera+288 with limits at +116/+112 and
     // records its update metadata after the helper returns.
     const uint32_t pitch_address = ctx.r1.u32 - 16;
@@ -308,7 +399,7 @@ REX_FUNC(sub_826BBCF8) {
 
 void InitCameraInput(rex::input::InputSystem* input) {
   g_input = input;
-  g_raw_look_held = false;
+  ClearAllRawLookHolds();
 }
 
 RawMouseLookDelta RawMouseLookAngles(int64_t dx, int64_t dy) {
@@ -345,7 +436,7 @@ REX_FUNC(sub_82960870) {
 // skipped; yaw, boom collision and override flags keep running natively.
 REX_FUNC(sub_8295DC38) {
   const uint32_t camera = ctx.r3.u32;
-  const bool suppress = CameraPitchSuppressed(base, camera);
+  const bool suppress = CameraPitchSuppressed(ctx, base, camera);
   const uint32_t saved_pitch =
       suppress ? simpsons::LoadGuestU32(base, camera + 292) : 0;
   const bool previous_guard = g_camera_pitch_guard;
@@ -386,14 +477,19 @@ REX_FUNC(sub_8295C108) {
 // frame's camera update.
 REX_FUNC(sub_8295B510) {
   const uint32_t camera = ctx.r3.u32;
-  if (RawLookSuppressed(base)) {
-    const uint32_t flags = simpsons::LoadGuestU32(base, camera + 376);
-    if ((flags & 0x40u) == 0) {
-      simpsons::StoreGuestU32(base, camera + 376, flags | 0x40u);
-      __imp__sub_8295B510(ctx, base);
-      const uint32_t after = simpsons::LoadGuestU32(base, camera + 376);
-      simpsons::StoreGuestU32(base, camera + 376, after & ~0x40u);
-      return;
+  if (RawLookSuppressionPossible(base, camera)) {
+    const uint32_t actor = simpsons::LoadGuestU32(base, camera + 268);
+    uint32_t port = kNoPort;
+    if (CameraOwnedByMnk(ctx, base, actor, &port) &&
+        RawLookSuppressed(base, camera, port)) {
+      const uint32_t flags = simpsons::LoadGuestU32(base, camera + 376);
+      if ((flags & 0x40u) == 0) {
+        simpsons::StoreGuestU32(base, camera + 376, flags | 0x40u);
+        __imp__sub_8295B510(ctx, base);
+        const uint32_t after = simpsons::LoadGuestU32(base, camera + 376);
+        simpsons::StoreGuestU32(base, camera + 376, after & ~0x40u);
+        return;
+      }
     }
   }
   __imp__sub_8295B510(ctx, base);

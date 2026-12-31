@@ -9,6 +9,7 @@
 #include "game_menu.h"
 #include "game_menu_pointer.h"
 #include "guest_memory.h"
+#include "player_control.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -78,7 +80,7 @@ std::atomic<uint32_t> g_metrics_offset{0};
 std::map<std::pair<uint32_t, uint8_t>, PromptButton> g_glyph_buttons;
 std::set<std::string> g_logged_tags;
 std::set<std::pair<uint32_t, PromptStyle>> g_logged_metrics;
-std::set<std::pair<uint32_t, PromptStyle>> g_logged_players;
+std::set<std::tuple<uint32_t, PromptStyle, uint32_t>> g_logged_players;
 thread_local uint32_t g_text_player = 0;
 thread_local bool g_text_player_valid = false;
 thread_local std::optional<PromptButton> g_standalone_button;
@@ -161,6 +163,101 @@ Box RasterBox(const uint8_t* base, uint32_t raster) {
           float(LoadGuestU32(base, raster + 12)), float(LoadGuestU32(base, raster + 16))};
 }
 
+constexpr uint32_t kCameraManagerDirectors = 16;
+constexpr uint32_t kCameraManagerViewportCameras = 20;
+constexpr uint32_t kCameraManagerViewportDirectors = 304;
+constexpr uint32_t kDirectorSize = 440;
+constexpr uint32_t kDirectorCamera = 0x84;
+constexpr uint32_t kCameraActor = 268;
+constexpr uint32_t kUiCamera = 44;
+constexpr uint32_t kMaxViewportSlots = 3;
+
+bool PlausiblePointer(uint32_t address) {
+  return address >= 0x10000u && address < 0xFFFF0000u && (address & 3u) == 0;
+}
+
+bool SplitViewportsActive(const uint8_t* base, uint32_t cameras) {
+  // Slot 0 is the full-screen view; slots 1 and 2 are the two players'
+  // split views. The count includes inactive cameras, so the active
+  // director indices determine whether split viewports are in use.
+  return PlausiblePointer(cameras) && LoadGuestU32(base, cameras + 300) >= kMaxViewportSlots &&
+         LoadGuestU32(base, cameras + 304) == 0xFFFFFFFF &&
+         LoadGuestU32(base, cameras + 308) != 0xFFFFFFFF &&
+         LoadGuestU32(base, cameras + 312) != 0xFFFFFFFF;
+}
+
+uint32_t ViewportSlotForCamera(const uint8_t* base, uint32_t cameras, uint32_t camera) {
+  if (!PlausiblePointer(cameras) || !PlausiblePointer(camera)) {
+    return UINT32_MAX;
+  }
+  for (uint32_t slot = 0; slot < kMaxViewportSlots; ++slot) {
+    if (LoadGuestU32(base, cameras + kCameraManagerViewportCameras + slot * 4) == camera) {
+      return slot;
+    }
+  }
+  return UINT32_MAX;
+}
+
+int32_t PlayerForViewportSlot(const uint8_t* base, uint32_t cameras, uint32_t slot) {
+  if (!PlausiblePointer(cameras) || slot >= kMaxViewportSlots) {
+    return -1;
+  }
+  // Each viewport has a director index at manager+304+4*slot. The director
+  // owns the gameplay camera whose actor carries the native input-port bind.
+  const int32_t director_index =
+      int32_t(LoadGuestU32(base, cameras + kCameraManagerViewportDirectors + slot * 4));
+  if (director_index < 0 || director_index >= 8) {
+    return -1;
+  }
+  const uint32_t directors = LoadGuestU32(base, cameras + kCameraManagerDirectors);
+  if (!PlausiblePointer(directors)) {
+    return -1;
+  }
+  const uint32_t director = directors + uint32_t(director_index) * kDirectorSize;
+  const uint32_t camera = LoadGuestU32(base, director + kDirectorCamera);
+  if (!PlausiblePointer(camera)) {
+    return -1;
+  }
+  const uint32_t actor = LoadGuestU32(base, camera + kCameraActor);
+  if (!PlausiblePointer(actor)) {
+    return -1;
+  }
+  const int32_t player = players::ReadInputPlayer(base, actor);
+  return player >= 0 && player < 2 ? player : -1;
+}
+
+int32_t PlayerForViewportSlotWithFallback(const uint8_t* base, uint32_t cameras, uint32_t slot) {
+  const int32_t player = PlayerForViewportSlot(base, cameras, slot);
+  if (player >= 0) {
+    return player;
+  }
+  // During a handover one actor can briefly lose its binding. If the other
+  // split viewport is bound, the two-player port is its complement.
+  if (slot == 1 || slot == 2) {
+    const int32_t other = PlayerForViewportSlot(base, cameras, slot == 1 ? 2 : 1);
+    if (other == 0 || other == 1) {
+      return other == 0 ? 1 : 0;
+    }
+  }
+  return -1;
+}
+
+uint32_t CurrentViewportPromptPlayer(const uint8_t* base, uint32_t manager) {
+  const uint32_t cameras = LoadGuestU32(base, kCameraManager);
+  if (!PlausiblePointer(cameras) || !PlausiblePointer(manager)) {
+    return 0;
+  }
+  const uint32_t ui_camera = LoadGuestU32(base, manager + kUiCamera);
+  const uint32_t slot = ViewportSlotForCamera(base, cameras, ui_camera);
+  if (slot != UINT32_MAX) {
+    const int32_t player = PlayerForViewportSlotWithFallback(base, cameras, slot);
+    if (player >= 0) {
+      return uint32_t(player);
+    }
+  }
+  return 0;
+}
+
 uint32_t PlayerAt(const uint8_t* base, uint32_t manager, Point point) {
   if (!g_input)
     return 0;
@@ -182,38 +279,59 @@ uint32_t PlayerAt(const uint8_t* base, uint32_t manager, Point point) {
   if (pause_mode == 1)
     return g_input->GetMenuPlayer();
   const auto cameras = LoadGuestU32(base, kCameraManager);
-  if (!cameras)
+  if (!PlausiblePointer(cameras))
     return 0;
-  // Slot 0 is the full-screen view; slots 1 and 2 are the two players'
-  // split views. Director ids identify characters, not controller slots.
-  if (LoadGuestU32(base, cameras + 300) < 3 || LoadGuestU32(base, cameras + 304) != 0xFFFFFFFF ||
-      LoadGuestU32(base, cameras + 308) == 0xFFFFFFFF ||
-      LoadGuestU32(base, cameras + 312) == 0xFFFFFFFF)
+  const auto fallback = [&]() -> uint32_t {
+    return g_text_player_valid ? g_text_player : 0;
+  };
+  if (!PlausiblePointer(manager)) {
+    return fallback();
+  }
+  const auto ui_camera = LoadGuestU32(base, manager + kUiCamera);
+  const bool split = SplitViewportsActive(base, cameras);
+  const uint32_t slot = ViewportSlotForCamera(base, cameras, ui_camera);
+  if (slot != UINT32_MAX && (!split || slot == 1 || slot == 2)) {
+    const int32_t player = PlayerForViewportSlotWithFallback(base, cameras, slot);
+    if (player >= 0) {
+      return uint32_t(player);
+    }
+    if (!split && slot == 0) {
+      return 0;
+    }
+  }
+  if (!split)
     return 0;
-  const auto ui_camera = LoadGuestU32(base, manager + 44);
+  // HUD text can be drawn into a half-size target whose local coordinates
+  // start at zero. Only when the drawing camera is not one of the split
+  // viewport cameras do the coordinates identify the viewport in the final
+  // frame. Map that viewport through its director and actor input port.
   const auto ui_raster = ui_camera ? LoadGuestU32(base, ui_camera + 96) : 0;
   const auto ui_box = RasterBox(base, ui_raster);
   const float sx = LoadGuestFloat(base, manager + 80), sy = LoadGuestFloat(base, manager + 92);
   if (!(sx > 0 && sy > 0))
-    return 0;
+    return fallback();
   point = {point.x / sx + ui_box.x, point.y / sy + ui_box.y};
-  int owner = -1;
-  for (uint32_t player = 0; player < 2; ++player) {
-    // The raster itself can be a separate half-size target with offset 0.
-    // The manager's integer bounds locate it in the final guest frame.
-    const uint32_t bounds = cameras + 36 + (player + 1) * 16;
+  uint32_t matched_slot = UINT32_MAX;
+  for (uint32_t view = 1; view <= 2; ++view) {
+    const uint32_t bounds = cameras + 36 + view * 16;
     const float left = float(int32_t(LoadGuestU32(base, bounds)));
     const float top = float(int32_t(LoadGuestU32(base, bounds + 4)));
     const Box box{left, top, float(int32_t(LoadGuestU32(base, bounds + 8))) - left,
                   float(int32_t(LoadGuestU32(base, bounds + 12))) - top};
-    if (box.w > 0 && box.h > 0 && point.x >= box.x && point.y >= box.y && point.x < box.x + box.w &&
-        point.y < box.y + box.h) {
-      if (owner >= 0)
-        return g_text_player_valid ? g_text_player : 0;
-      owner = int(player);
+    if (box.w > 0 && box.h > 0 && point.x >= box.x && point.y >= box.y &&
+        point.x < box.x + box.w && point.y < box.y + box.h) {
+      if (matched_slot != UINT32_MAX)
+        return fallback();
+      matched_slot = view;
     }
   }
-  return owner >= 0 ? uint32_t(owner) : g_text_player_valid ? g_text_player : 0;
+  if (matched_slot != UINT32_MAX) {
+    const int32_t player = PlayerForViewportSlotWithFallback(base, cameras, matched_slot);
+    if (player >= 0) {
+      return uint32_t(player);
+    }
+  }
+  return fallback();
 }
 
 ButtonPrompt CurrentPrompt(uint32_t player, PromptButton button) {
@@ -719,7 +837,9 @@ REX_FUNC(sub_82728138) {
   // field's advance and overlapping the neighbouring field.
   if (g_standalone_button == button)
     return;
-  const auto prompt = CurrentPrompt(g_text_player_valid ? g_text_player : 0, *button);
+  const auto player =
+      g_text_player_valid ? g_text_player : CurrentViewportPromptPlayer(base, manager);
+  const auto prompt = CurrentPrompt(player, *button);
   if (OriginalPrompt(prompt) ||
       (prompt.style == PromptStyle::kPlayStation && prompt.button <= PromptButton::kY))
     return;
@@ -804,14 +924,19 @@ REX_FUNC(sub_826BE930) {
                       : g_text_player_valid ? g_text_player
                                             : position_player;
   const auto prompt = CurrentPrompt(player, *button);
-  if (REXCVAR_GET(button_prompt_log) && g_logged_players.insert({player, prompt.style}).second)
+  const uint32_t prompt_cameras = LoadGuestU32(base, kCameraManager);
+  const uint32_t prompt_viewport =
+      ViewportSlotForCamera(base, prompt_cameras, LoadGuestU32(base, manager + kUiCamera));
+  if (REXCVAR_GET(button_prompt_log) &&
+      g_logged_players.insert({player, prompt.style, prompt_viewport}).second)
     REXLOG_INFO(
         "[button-prompts] player {} style {} at {}, {} size {}, {} (scale {}, {}), "
-        "manager {:08X}, font {:08X}, colours {:08X}, callback {:08X}, capacity {}",
+        "manager {:08X}, font {:08X}, colours {:08X}, callback {:08X}, capacity {}, viewport {}",
         player + 1, int(prompt.style), box.x, box.y, box.w, box.h,
         LoadGuestFloat(base, manager + 80), LoadGuestFloat(base, manager + 92), manager,
         LoadGuestU32(base, manager + 28), LoadGuestU32(base, kFontColours),
-        LoadGuestU32(base, manager + 76), U16(base, manager + 74));
+        LoadGuestU32(base, manager + 76), U16(base, manager + 74),
+        prompt_viewport == UINT32_MAX ? 99 : int(prompt_viewport));
   if (OriginalPrompt(prompt) || !(box.w > 0 && box.h > 0)) {
     __imp__sub_826BE930(ctx, base);
     return;
@@ -885,13 +1010,19 @@ REX_FUNC(sub_82734200) {
     const auto split = render ? LoadGuestU32(base, render + 112) : 0;
     const auto pass = render ? LoadGuestU32(base, render + 116) : 0;
     // HUD drawn into the full guest image already includes its final position.
-    // Only separate split passes need an explicit owner; otherwise let the
-    // font quad's position select its viewport instead of pinning it to P1.
+    // Separate split passes name their viewport slot; map that viewport
+    // through its director and actor input port rather than assuming the
+    // viewport order matches the controller slot order.
     g_text_player_valid = split && pass >= 1 && pass <= 2;
     g_hud_pass_player.reset();
     if (g_text_player_valid) {
-      g_text_player = pass - 1;
-      g_hud_pass_player = pass - 1;
+      const uint32_t cameras = LoadGuestU32(base, kCameraManager);
+      int32_t player = PlayerForViewportSlotWithFallback(base, cameras, pass);
+      if (player < 0) {
+        player = int32_t(pass - 1);
+      }
+      g_text_player = uint32_t(player);
+      g_hud_pass_player = uint32_t(player);
     }
   }
   __imp__sub_82734200(ctx, base);
